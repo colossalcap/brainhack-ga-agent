@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+logs/
+*.pt
+*.npz
+*.mp4
+diagnostic_report*.json
