@@ -61,7 +61,7 @@ Both versions trained for 30 minutes on the same Colab L4 GPU, twice each. They 
 - These are new runs. They are not the models or scores from the event.
 - The changes were made together, so the table does not show how much each one helped.
 
-The fast game matches the original closely but not perfectly. Over 14,400 observations with trained agents playing, 5 checks differed, in two rounds where neighbouring bombs went off together. The timer shown when bombs share a square can also differ.
+The fast game matches the original closely but not perfectly. Over 14,400 observations with trained agents playing, 5 checks differed, both times after neighbouring bombs went off together. The timer shown when bombs share a square can also differ.
 
 ### Try it
 
