@@ -9,9 +9,15 @@ What changed from the hackathon trainers:
     so differences in score come from the agent and not from luck
   - each individual carries its own mutation sizes, which evolve with it
   - the best few are replayed in extra games before one is kept as champion
+  - every ten generations the champion sits an exam against agents it never
+    trains on (rivals.npz, the winners of two earlier runs), and the best is kept
+
+Run the same command again to carry on from the last save. With --patience the
+run ends by itself once the exam score has stopped improving.
 """
 
 import argparse
+import base64
 import json
 import time
 from functools import partial
@@ -84,62 +90,130 @@ def breed(key, pop, sigma, fitness, elite, parents, p_cross):
     return jnp.where(keep, pop, child), jnp.where(keep, sigma, s)
 
 
+RIVALS = Path(__file__).resolve().parent / "rivals.npz"
+
+
+@partial(jax.jit, static_argnames="games")
+def exam(key, genes, rivals, games):
+    """Mean score against five rivals that are never used in training."""
+    k1, k2 = jax.random.split(key)
+    pick = jax.random.randint(k1, (games, SEATS), 0, len(rivals))
+    nobody = jnp.zeros(SEATS, bool)
+    one = lambda k, f, seat: play(k, genes, rivals[f], nobody, seat)[0]
+    return jax.vmap(one)(jax.random.split(k2, games), pick, jnp.arange(games) % SEATS).mean()
+
+
+def save(path, **arrays):
+    """Write to a temporary file first, so a disconnect cannot leave half a file."""
+    temp = path.with_name("temp_" + path.name)
+    np.savez(temp, **arrays)
+    temp.replace(path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--minutes", type=float, default=60)
-    ap.add_argument("--generations", type=int, default=100000)
+    ap.add_argument("--generations", type=int, default=1000000)
     ap.add_argument("--population", type=int, default=512)
     ap.add_argument("--games", type=int, default=12, help="games per individual, a multiple of 6")
     ap.add_argument("--elite", type=int, default=16)
     ap.add_argument("--parents", type=int, default=96)
     ap.add_argument("--crossover", type=float, default=0.5)
-    ap.add_argument("--league", type=int, default=16)
+    ap.add_argument("--league", type=int, default=32)
     ap.add_argument("--random-share", type=float, default=0.3, help="share of games against random opponents")
+    ap.add_argument("--patience", type=float, default=0,
+                    help="minutes without a new best before mutation is turned up again (0 = never)")
+    ap.add_argument("--kicks", type=int, default=3, help="stop after this many of those in a row fail")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="improved/runs/latest")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    key = jax.random.key(args.seed)
-    key, k = jax.random.split(key)
-    pop = 0.3 * jax.random.normal(k, (args.population, policy.GENES))
-    sigma = jnp.full((args.population, 1), 0.1)
-    league = jnp.zeros((args.league, policy.GENES))
-    league_n, best, champion, played, log = 0, -1e9, None, 0, []
-    start = time.time()
-    print(f"{policy.GENES} genes, {args.population} individuals, {args.games} games each, {jax.devices()[0]}")
+    base = jax.random.key(args.seed)
+    rivals = jnp.asarray(np.load(RIVALS)["genes"])
+    n, half = args.population, args.league // 2
+    state = out / "state.npz"
+    if state.exists():  # carry on where the last run stopped
+        with np.load(state) as f:
+            d = dict(f)
+        pop, sigma, league = (jnp.asarray(d[k]) for k in ("pop", "sigma", "league"))
+        champion, best_genes = d["champion"], d["best_genes"]
+        c = json.loads(str(d["counters"]))
+        log = json.loads((out / "log.json").read_text())
+        print(f"resuming after generation {c['gen']}")
+    else:
+        pop = 0.3 * jax.random.normal(jax.random.fold_in(base, 0), (n, policy.GENES))
+        sigma = jnp.full((n, 1), 0.1)
+        league = jnp.zeros((args.league, policy.GENES))
+        champion = best_genes = np.zeros(policy.GENES, np.float32)
+        c, log = dict(gen=0, minutes=0.0, games=0, league_n=0, best=-1e9, best_at=0.0, mark=0.0, kicks=0), []
+    before, start, shown = c["minutes"], time.time(), c["minutes"]
+    print(f"{policy.GENES} genes, {n} individuals, {args.games} games each, {jax.devices()[0]}", flush=True)
 
-    for gen in range(1, args.generations + 1):
-        key, k1, k2, k3 = jax.random.split(key, 4)
-        p_random = 1.0 if league_n == 0 else args.random_share
-        fit = evaluate(k1, pop, league, max(league_n, 1), args.games, p_random)
-        top = pop[jnp.argsort(-fit)[:args.elite]]
-        check = evaluate(k2, top, league, max(league_n, 1), args.games * 8, p_random)
-        played += args.population * args.games + args.elite * args.games * 8
+    for gen in range(c["gen"] + 1, args.generations + 1):
+        k1, k2, k3, k4, k5, k6 = jax.random.split(jax.random.fold_in(base, gen), 6)
+        size = max(c["league_n"], 1)
+        p_random = 1.0 if c["league_n"] == 0 else args.random_share
+        fit = evaluate(k1, pop, league, size, args.games, p_random)
+        lead = jnp.argsort(-fit)[:args.elite]
+        top = pop[lead]
+        check = evaluate(k2, top, league, size, args.games * 8, p_random)
         i = int(check.argmax())
         champion = np.asarray(top[i])
-        # A confirmed champion joins the league every few generations.
-        if gen % 10 == 0:
-            league = league.at[(gen // 10 - 1) % args.league].set(champion)
-            league_n = min(league_n + 1, args.league)
         # Move the confirmed scores into the ranking so lucky runs do not breed.
-        fit = fit.at[jnp.argsort(-fit)[:args.elite]].set(check)
+        fit = fit.at[lead].set(check)
         pop, sigma = breed(k3, pop, sigma, fit, args.elite, args.parents, args.crossover)
-        minutes = (time.time() - start) / 60
-        row = dict(gen=gen, minutes=round(minutes, 2), games=played, mean=float(fit.mean()),
+        minutes = before + (time.time() - start) / 60
+        c.update(gen=gen, minutes=minutes, games=c["games"] + n * args.games + args.elite * args.games * 8)
+        row = dict(gen=gen, minutes=round(minutes, 2), games=c["games"], mean=float(fit.mean()),
                    champion=float(check[i]), sigma=float(sigma.mean()))
-        if gen % 10 == 0:  # one yardstick that never changes
+        if gen % 10 == 0:
+            # Half the league is the latest champions, the other half is a spread of old ones.
+            turn = gen // 10 - 1
+            if c["league_n"] < args.league:
+                spot = c["league_n"]
+            elif turn % 4:
+                spot = turn % half
+            else:
+                spot = half + int(jax.random.randint(k4, (), 0, args.league - half))
+            league = league.at[spot].set(champion)
+            c["league_n"] = min(c["league_n"] + 1, args.league)
             row["vs_random"] = float(evaluate(jax.random.key(999), jnp.asarray(champion)[None], league, 1, 96, 1.0)[0])
-            np.savez(out / "champion.npz", genes=champion)
-            (out / "log.json").write_text(json.dumps(log + [row]))
+            # A new best has to beat the record twice, on different games.
+            row["vs_rivals"] = float(exam(k5, jnp.asarray(champion), rivals, 960))
+            if row["vs_rivals"] > c["best"]:
+                again = float(exam(k6, jnp.asarray(champion), rivals, 1920))
+                if again > c["best"]:
+                    best_genes = champion
+                    if again > c["best"] + 5 or c["best"] < 0:  # small gains do not reset the clock
+                        c.update(mark=minutes, kicks=0)
+                    c.update(best=again, best_at=minutes)
+                    save(out / "champion.npz", genes=best_genes)
+            row["best"] = c["best"]
         log.append(row)
         if gen <= 3 or gen % 10 == 0:
             print(json.dumps(row), flush=True)
-        if minutes >= args.minutes:
+        stop = minutes >= args.minutes
+        if args.patience and minutes - c["mark"] > args.patience:
+            if c["kicks"] >= args.kicks:
+                print("no better agent after several tries, stopping", flush=True)
+                stop = True
+            else:  # restart the search around the best agent with big mutations
+                c.update(kicks=c["kicks"] + 1, mark=minutes)
+                sigma = jnp.full((n, 1), 0.1)
+                noise = 0.1 * jax.random.normal(k4, pop.shape)
+                pop = pop.at[n // 2:].set((jnp.asarray(best_genes) + noise)[n // 2:]).at[0].set(best_genes)
+                print(f"no better agent for {args.patience:g} minutes, turning mutation up", flush=True)
+        if gen % 10 == 0 or stop:
+            save(state, pop=np.asarray(pop), sigma=np.asarray(sigma), league=np.asarray(league),
+                 champion=champion, best_genes=best_genes, counters=json.dumps(c))
+            (out / "log.json").write_text(json.dumps(log))
+        if minutes - shown > 30 or stop:  # a copy in the notebook itself
+            shown = minutes
+            print("BEST", base64.b64encode(np.asarray(best_genes, "<f4").tobytes()).decode(), flush=True)
+        if stop:
             break
-    np.savez(out / "champion.npz", genes=champion)
-    (out / "log.json").write_text(json.dumps(log))
 
 
 if __name__ == "__main__":
