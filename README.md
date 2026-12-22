@@ -44,6 +44,10 @@ Training was held back by the game, not the network: one match took about 5 seco
 
 The improved agent is also given more to work with. It knows the fixed Novice map, including where tiles appear, and I designed its inputs by hand. It would need retraining for a different map.
 
+![One match with three improved agents in blue and three hackathon agents in red](improved/match.gif)
+
+*One full match in the original game. The improved agents are blue and the hackathon version is red. Both trained for 30 minutes, and the hackathon version is a new run, not the model from the event.*
+
 ### Results
 
 Both versions trained for 30 minutes on the same Colab L4 GPU, twice each. They were then scored in the organisers' original game, 60 games per line per run. These are averages of the two runs.
