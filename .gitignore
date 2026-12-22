@@ -4,5 +4,7 @@ __pycache__/
 logs/
 *.pt
 *.npz
+!improved/map.npz
+improved/runs/
 *.mp4
 diagnostic_report*.json
