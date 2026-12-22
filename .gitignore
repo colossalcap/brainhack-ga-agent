@@ -6,6 +6,7 @@ logs/
 *.npz
 !improved/map.npz
 !improved/rivals.npz
+!improved/champion.npz
 improved/runs/
 *.mp4
 diagnostic_report*.json

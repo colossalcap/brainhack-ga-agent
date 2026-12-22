@@ -2,9 +2,14 @@
 
 A Bomberman-style game agent trained by evolution instead of gradient descent. I wrote it for the autonomous agent challenge at BrainHack TIL-AI 2026, where my team, no-mistakes, reached the finals in the Novice category.
 
+There are two versions here:
+
+- **The hackathon version**, in `ga/` and `agent/`. It is also tagged `hackathon-2026`.
+- **An improved version**, in `improved/`. We were a bit sad that we lost, so after the hackathon I kept playing with it to see if we could have done better. It was not used at the event.
+
 Six agents share a 16 x 16 grid for 200 steps. Each one sees only a small cone in front of it and picks one of six actions: move forward or backward, turn left or right, stay, or place a bomb.
 
-## How it works
+## How the hackathon version works
 
 1. Start with 100 neural networks with random weights.
 2. Each network plays several full games. Its fitness is the game score, minus penalties for wasted bombs, standing still and spinning, plus a small bonus for exploring.
@@ -23,7 +28,57 @@ There are two trainers:
 | Champions kept as opponents | Added if different enough from the others | Added after a check on separate seeds |
 | Facing direction | One number | Four on/off inputs |
 
-## Run it
+## The improved version
+
+Training was held back by the game, not the network: one match took about 5 seconds. So the first step was rewriting the game in JAX (`improved/sim.py`), so that a GPU can play about 1,000 matches a second. The rest followed from that:
+
+| | Hackathon | Improved |
+|---|---|---|
+| Agent | About 490,000 weights reading raw views | 698 weights scoring where to go, with a memory of the map |
+| Score to maximise | Game score with penalties and bonuses | Plain game score |
+| Starting positions | The first one | All six |
+| Games per agent per generation | 2, then 12 for the top 10 | 12, then 96 for the top 16 |
+| Luck | Different games for each agent | Same opponents and random moves for everyone |
+| Mutation | One rate for the whole population | Each agent carries its own, and it evolves |
+| Opponents | Random until it scores 700 ten times in a row, then harder ones | Random agents mixed with past champions |
+
+The improved agent is also given more to work with. It knows the fixed Novice map, including where tiles appear, and I designed its inputs by hand. It would need retraining for a different map.
+
+### Results
+
+Both versions trained for 30 minutes on the same Colab L4 GPU, twice each. They were then scored in the organisers' original game, 60 games per line per run. These are averages of the two runs.
+
+| Average score per agent | Hackathon | Improved |
+|---|---|---|
+| Against five random agents | 405 | 829 |
+| Against five rule-based A* agents | 248 | 640 |
+| Three of each in the same game | 5 | 426 |
+| From the first starting position, against random agents | 604 | 870 |
+| From the first starting position, against A* agents | 407 | 446 |
+
+- The hackathon version only trains from the first starting position, so the last two rows are the fairest to it. They use 20 games each, and the A* row is too close to call.
+- To train on a GPU, the hackathon version was moved to the fast game too (`improved/baseline.py`), without its A* training stage. In these runs it never scored high enough to leave the first stage, so that stage would not have been reached.
+- These are new runs. They are not the models or scores from the event.
+- The changes were made together, so the table does not show how much each one helped.
+
+The fast game matches the original closely but not perfectly. Over 14,400 observations with trained agents playing, 5 checks differed, in two rounds where neighbouring bombs went off together. The timer shown when bombs share a square can also differ.
+
+### Try it
+
+```bash
+pip install -r requirements.txt jax          # on a GPU machine: "jax[cuda12]"
+
+python improved/evolve.py --minutes 30       # train, best on a GPU
+python improved/test_sim.py 6                # check the fast game against the original
+python improved/compare.py --improved improved/champion.npz
+
+# On a Colab GPU: train both versions, then compare them
+bash improved/colab.sh 30 "0 1"
+```
+
+`improved/champion.npz` is the agent from the second run.
+
+## Run the hackathon version
 
 You need Python 3.10.
 
@@ -50,13 +105,14 @@ Training is limited by the game simulation, so more processor cores help and a G
 |---|---|
 | `ga/` | Both trainers, the rule-based agent, and tools to diagnose and record trained models |
 | `agent/` | The classes that load a trained model and choose actions in the competition container |
+| `improved/` | The version made after the event: fast game, agent, trainer, comparison and match recorder |
 | `til_environment/` | The game itself, from the organisers |
 
 ## About this copy
 
 - I published this in December 2026, after the event. The trainers, tools and agent classes are the ones I used at the time, with only a few printed labels and comments changed.
 - At the event, the second training phase used a teammate's stronger bot as the opponent. That bot isn't included, so `advanced_opponent.py` now uses my A* agent instead. Training results will differ from the event.
-- No trained model is included.
+- No trained model from the event is included.
 - All rule-based opponents in a game share one agent object, so its map memory mixes between them. That is how it ran at the event.
 
 ## Credits
