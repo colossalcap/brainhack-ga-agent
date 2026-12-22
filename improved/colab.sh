@@ -4,7 +4,9 @@
 minutes=${1:-30}
 seeds=${2:-0}
 cd "$(dirname "$0")/.."
-pip install -q --ignore-requires-python pettingzoo==1.25.0 gymnasium==1.1.1 pygame mazelib omegaconf perlin-noise imageio 2>&1 | grep -i error
+grep -v '^torch' requirements.txt > /tmp/requirements.txt  # already on Colab
+pip install -q --ignore-requires-python -r /tmp/requirements.txt 2>&1 | grep -i error
+python -c "import sys; sys.path.insert(0, '.'); import til_environment.bomberman_env" || exit 1
 for seed in $seeds; do
   python improved/evolve.py --minutes "$minutes" --seed "$seed" --out "improved/runs/improved$seed" > "improved_$seed.log" 2>&1
   tail -n 1 "improved_$seed.log"
