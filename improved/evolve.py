@@ -128,6 +128,8 @@ def main():
     ap.add_argument("--size", choices=["small", "big"], default="small")
     ap.add_argument("--levels", action="store_true", help="work up through the levels in levels.py")
     ap.add_argument("--level-minutes", type=float, default=5, help="longest time spent on one new level")
+    ap.add_argument("--start", nargs="*", default=[], help="begin from these trained agents, small or big")
+    ap.add_argument("--stage", type=int, default=0, help="level to begin at, 6 for the full mix")
     ap.add_argument("--patience", type=float, default=0,
                     help="minutes without a new best before mutation is turned up again (0 = never)")
     ap.add_argument("--kicks", type=int, default=3, help="stop after this many of those in a row fail")
@@ -158,7 +160,14 @@ def main():
         league = jnp.zeros((args.league, genes))
         champion = best_genes = np.zeros(genes, np.float32)
         c, log = dict(gen=0, minutes=0.0, games=0, league_n=0, best=-1e9, best_at=0.0, mark=0.0, kicks=0,
-                      stage=0, stage_at=0.0, stage_best=-1e9, stage_gen=0), []
+                      stage=args.stage, stage_at=0.0, stage_best=-1e9, stage_gen=0), []
+        if args.start:  # variations of the given agents, which also open the league
+            old = [jnp.asarray(np.load(f)["genes"]) for f in args.start]
+            old = jnp.stack([policy.grow(g) if args.size == "big" else g for g in old])
+            k = len(old)
+            pop = old[jnp.arange(n) % k] + 0.17 * pop * (jnp.arange(n) >= k)[:, None]
+            sigma, league = jnp.full((n, 1), 0.05), league.at[:k].set(old)
+            c["league_n"] = k
     before, start, shown = c["minutes"], time.time(), c["minutes"]
     print(f"{genes} genes, {n} individuals, {args.games} games each, {jax.devices()[0]}", flush=True)
 
