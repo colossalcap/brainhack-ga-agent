@@ -8,8 +8,8 @@ seed=${2:-0}
 out=${3:-improved/runs/levels$seed}
 cd "$(dirname "$0")/.."
 mkdir -p "$out"
-for size in small big; do
-  for way in plain levels; do
+for size in big small; do
+  for way in levels plain; do
     name="$size-$way"
     flags="--size $size"
     [ "$way" = levels ] && flags="$flags --levels"
