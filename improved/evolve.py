@@ -74,7 +74,7 @@ def evaluate(key, pop, league, league_size, games, p_random):
 
 
 @partial(jax.jit, static_argnames=("elite", "parents"))
-def breed(key, pop, sigma, fitness, elite, parents, p_cross):
+def breed(key, pop, sigma, fitness, elite, parents, p_cross, smallest=0.003):
     """Keep the elite, fill the rest with mutated children of the best parents."""
     n, g = pop.shape
     order = jnp.argsort(-fitness)
@@ -86,7 +86,7 @@ def breed(key, pop, sigma, fitness, elite, parents, p_cross):
     take = jax.random.uniform(ks[3], (n, g)) < 0.5
     child = jnp.where(cross & take, pop[pb], pop[pa])
     s = jnp.where(cross, jnp.sqrt(sigma[pa] * sigma[pb]), sigma[pa])
-    s = jnp.clip(s * jnp.exp(0.2 * jax.random.normal(ks[4], (n, 1))), 0.003, 0.5)
+    s = jnp.clip(s * jnp.exp(0.2 * jax.random.normal(ks[4], (n, 1))), smallest, 0.5)
     k5, k6 = jax.random.split(ks[5])
     hit = jax.random.uniform(k5, (n, g)) < 0.3
     child = child + hit * s * jax.random.normal(k6, (n, g))
@@ -128,6 +128,10 @@ def main():
     ap.add_argument("--size", choices=["small", "big"], default="small")
     ap.add_argument("--levels", action="store_true", help="work up through the levels in levels.py")
     ap.add_argument("--level-minutes", type=float, default=5, help="longest time spent on one new level")
+    ap.add_argument("--level-step", type=float, default=0, help="mutation size to go back up to on each new level")
+    ap.add_argument("--min-step", type=float, default=0.003, help="mutation never gets smaller than this")
+    ap.add_argument("--focus", type=int, default=0,
+                    help="after this many generations of the final training, a quarter of the agents play four times the games")
     ap.add_argument("--start", nargs="*", default=[], help="begin from these trained agents, small or big")
     ap.add_argument("--stage", type=int, default=0, help="level to begin at, 6 for the full mix")
     ap.add_argument("--patience", type=float, default=0,
@@ -172,6 +176,16 @@ def main():
     print(f"{genes} genes, {n} individuals, {args.games} games each, {jax.devices()[0]}", flush=True)
 
     for gen in range(c["gen"] + 1, args.generations + 1):
+        final = not args.levels or c["stage"] >= len(levels.LEVELS)
+        if args.focus and final and gen - c["stage_gen"] > args.focus and len(pop) == args.population:
+            # Good agents end up close together, so telling them apart takes more games.
+            n = args.population // 4
+            pop, sigma = pop[:n], sigma[:n]  # the elite come first
+        if len(pop) < args.population:
+            n = len(pop)
+            games, elite, parents = args.games * 4, args.elite // 2, args.parents // 4
+        else:
+            games, elite, parents = args.games, args.elite, args.parents
         k1, k2, k3, k4, k5, k6 = jax.random.split(jax.random.fold_in(base, gen), 6)
         size = max(c["league_n"], 1)
         p_random = 1.0 if c["league_n"] == 0 else args.random_share
@@ -180,17 +194,17 @@ def main():
             test = lambda k, p, games: levels.evaluate(k, p, league, size, games, share)
         else:
             test = lambda k, p, games: evaluate(k, p, league, size, games, p_random)
-        fit = test(k1, pop, args.games)
-        lead = jnp.argsort(-fit)[:args.elite]
+        fit = test(k1, pop, games)
+        lead = jnp.argsort(-fit)[:elite]
         top = pop[lead]
-        check = test(k2, top, args.games * 8)
+        check = test(k2, top, games * 8)
         i = int(check.argmax())
         champion = np.asarray(top[i])
         # Move the confirmed scores into the ranking so lucky runs do not breed.
         fit = fit.at[lead].set(check)
-        pop, sigma = breed(k3, pop, sigma, fit, args.elite, args.parents, args.crossover)
+        pop, sigma = breed(k3, pop, sigma, fit, elite, parents, args.crossover, args.min_step)
         minutes = before + (time.time() - start) / 60
-        c.update(gen=gen, minutes=minutes, games=c["games"] + n * args.games + args.elite * args.games * 8)
+        c.update(gen=gen, minutes=minutes, games=c["games"] + n * games + elite * games * 8)
         row = dict(gen=gen, minutes=round(minutes, 2), games=c["games"], mean=float(fit.mean()),
                    champion=float(check[i]), sigma=float(sigma.mean()))
         if args.levels:
@@ -204,6 +218,7 @@ def main():
             if gen - c["stage_gen"] >= 10 or minutes - c["stage_at"] > args.level_minutes:
                 print(f"level {levels.LEVELS[c['stage']]} done after generation {gen}, score {now:.0f}", flush=True)
                 c.update(stage=c["stage"] + 1, stage_at=minutes, stage_best=-1e9, stage_gen=gen)
+                sigma = jnp.maximum(sigma, args.level_step)  # a new task needs big changes again
         if gen % 10 == 0:
             # Half the league is the latest champions, the other half is a spread of old ones.
             turn = gen // 10 - 1
