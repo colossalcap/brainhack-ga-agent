@@ -12,6 +12,9 @@ What changed from the hackathon trainers:
   - every ten generations the champion sits an exam against agents it never
     trains on (rivals.npz, the winners of two earlier runs), and the best is kept
 
+With --levels it starts on small tasks and works up to full games against varied
+enemies (levels.py). With --size big the network has 3,150 genes instead of 698.
+
 Run the same command again to carry on from the last save. With --patience the
 run ends by itself once the exam score has stopped improving.
 """
@@ -27,6 +30,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+import levels
 import policy
 import sim
 
@@ -121,6 +125,9 @@ def main():
     ap.add_argument("--crossover", type=float, default=0.5)
     ap.add_argument("--league", type=int, default=32)
     ap.add_argument("--random-share", type=float, default=0.3, help="share of games against random opponents")
+    ap.add_argument("--size", choices=["small", "big"], default="small")
+    ap.add_argument("--levels", action="store_true", help="work up through the levels in levels.py")
+    ap.add_argument("--level-minutes", type=float, default=5, help="longest time spent on one new level")
     ap.add_argument("--patience", type=float, default=0,
                     help="minutes without a new best before mutation is turned up again (0 = never)")
     ap.add_argument("--kicks", type=int, default=3, help="stop after this many of those in a row fail")
@@ -132,6 +139,9 @@ def main():
 
     base = jax.random.key(args.seed)
     rivals = jnp.asarray(np.load(RIVALS)["genes"])
+    genes = policy.GENES
+    if args.size == "big":
+        genes, rivals = policy.BIG_GENES, policy.grow(rivals)
     n, half = args.population, args.league // 2
     state = out / "state.npz"
     if state.exists():  # carry on where the last run stopped
@@ -143,22 +153,28 @@ def main():
         log = json.loads((out / "log.json").read_text())
         print(f"resuming after generation {c['gen']}")
     else:
-        pop = 0.3 * jax.random.normal(jax.random.fold_in(base, 0), (n, policy.GENES))
+        pop = 0.3 * jax.random.normal(jax.random.fold_in(base, 0), (n, genes))
         sigma = jnp.full((n, 1), 0.1)
-        league = jnp.zeros((args.league, policy.GENES))
-        champion = best_genes = np.zeros(policy.GENES, np.float32)
-        c, log = dict(gen=0, minutes=0.0, games=0, league_n=0, best=-1e9, best_at=0.0, mark=0.0, kicks=0), []
+        league = jnp.zeros((args.league, genes))
+        champion = best_genes = np.zeros(genes, np.float32)
+        c, log = dict(gen=0, minutes=0.0, games=0, league_n=0, best=-1e9, best_at=0.0, mark=0.0, kicks=0,
+                      stage=0, stage_at=0.0, stage_best=-1e9, stage_gen=0), []
     before, start, shown = c["minutes"], time.time(), c["minutes"]
-    print(f"{policy.GENES} genes, {n} individuals, {args.games} games each, {jax.devices()[0]}", flush=True)
+    print(f"{genes} genes, {n} individuals, {args.games} games each, {jax.devices()[0]}", flush=True)
 
     for gen in range(c["gen"] + 1, args.generations + 1):
         k1, k2, k3, k4, k5, k6 = jax.random.split(jax.random.fold_in(base, gen), 6)
         size = max(c["league_n"], 1)
         p_random = 1.0 if c["league_n"] == 0 else args.random_share
-        fit = evaluate(k1, pop, league, size, args.games, p_random)
+        if args.levels:
+            share = jnp.asarray(levels.mix(c["stage"]))
+            test = lambda k, p, games: levels.evaluate(k, p, league, size, games, share)
+        else:
+            test = lambda k, p, games: evaluate(k, p, league, size, games, p_random)
+        fit = test(k1, pop, args.games)
         lead = jnp.argsort(-fit)[:args.elite]
         top = pop[lead]
-        check = evaluate(k2, top, league, size, args.games * 8, p_random)
+        check = test(k2, top, args.games * 8)
         i = int(check.argmax())
         champion = np.asarray(top[i])
         # Move the confirmed scores into the ranking so lucky runs do not breed.
@@ -168,6 +184,17 @@ def main():
         c.update(gen=gen, minutes=minutes, games=c["games"] + n * args.games + args.elite * args.games * 8)
         row = dict(gen=gen, minutes=round(minutes, 2), games=c["games"], mean=float(fit.mean()),
                    champion=float(check[i]), sigma=float(sigma.mean()))
+        if args.levels:
+            row["level"] = c["stage"]
+        if args.levels and c["stage"] < len(levels.LEVELS) and gen % 5 == 0:
+            # Move on once ten generations bring no real gain, or the time is up.
+            now = float(levels.score(jax.random.key(7), jnp.asarray(champion), league, size, 240, c["stage"])[0].mean())
+            row["level_score"] = now
+            if now > c["stage_best"] + max(3, 0.03 * abs(c["stage_best"])):
+                c.update(stage_best=now, stage_gen=gen)
+            if gen - c["stage_gen"] >= 10 or minutes - c["stage_at"] > args.level_minutes:
+                print(f"level {levels.LEVELS[c['stage']]} done after generation {gen}, score {now:.0f}", flush=True)
+                c.update(stage=c["stage"] + 1, stage_at=minutes, stage_best=-1e9, stage_gen=gen)
         if gen % 10 == 0:
             # Half the league is the latest champions, the other half is a spread of old ones.
             turn = gen // 10 - 1

@@ -111,17 +111,22 @@ class State(NamedTuple):
     step: jax.Array
 
 
-def reset():
+def reset(agents=None, bases=None, tiles=None):
+    """The start of a game. Training levels can leave out agents, bases or tiles."""
+    agents = jnp.ones(TEAMS, bool) if agents is None else agents
+    bases = jnp.ones(TEAMS, bool) if bases is None else bases
+    tiles = jnp.ones(4, bool) if tiles is None else tiles
     return State(
-        pos=MAP["start"].astype(jnp.int32),
+        # An agent that is left out stands off the map and stays frozen.
+        pos=jnp.where(agents, MAP["start"], N * N * 4).astype(jnp.int32),
         facing=MAP["facing"].astype(jnp.int32),
         hp=jnp.full(TEAMS, AGENT_HP),
-        frozen=jnp.zeros(TEAMS, jnp.int32),
+        frozen=jnp.where(agents, 0, 10 * STEPS).astype(jnp.int32),
         bombs=jnp.full(TEAMS, 3),
         pool=jnp.zeros(TEAMS, jnp.int32),
-        base_hp=jnp.full(TEAMS, BASE_HP),
+        base_hp=jnp.where(bases, BASE_HP, 0.0),
         walls=jnp.stack([MAP["right"], MAP["down"]]),
-        tile=MAP["kind"] > 0,
+        tile=(MAP["kind"] > 0) & tiles[MAP["kind"]],
         respawn=jnp.zeros(N * N, jnp.int32),
         bomb_pos=jnp.zeros((TEAMS, SLOTS), jnp.int32),
         bomb_fuse=jnp.zeros((TEAMS, SLOTS), jnp.int32),

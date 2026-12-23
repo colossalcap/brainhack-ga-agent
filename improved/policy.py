@@ -17,13 +17,21 @@ import numpy as np
 
 from sim import BLAST, BLAST_EDGES, BLAST_USED, BOMB, CONE, FUSE, MAP, MOVES, N, STEPS, TEAMS, sight
 
-HEADS, CELL_IN, CELL_HID, ACT_IN, ACT_HID = 4, 13, 12, 26, 16
-SHAPES = [
-    (CELL_IN, CELL_HID), (CELL_HID,), (CELL_HID, HEADS), (HEADS,), (HEADS,),
-    (ACT_IN, ACT_HID), (ACT_HID,), (ACT_HID,), (ACT_IN,),
-]
-SIZES = [int(np.prod(s)) for s in SHAPES]
-GENES = sum(SIZES)
+CELL_IN, ACT_REST = 13, 22  # inputs per cell, inputs per action besides the heads
+
+
+def layout(heads, cell_hid, act_hid):
+    act_in = ACT_REST + heads
+    return [
+        (CELL_IN, cell_hid), (cell_hid,), (cell_hid, heads), (heads,), (heads,),
+        (act_in, act_hid), (act_hid,), (act_hid,), (act_in,),
+    ]
+
+
+count = lambda shapes: sum(int(np.prod(s)) for s in shapes)
+SMALL, BIG = layout(4, 12, 16), layout(8, 48, 64)
+GENES, BIG_GENES = count(SMALL), count(BIG)
+LAYOUTS = {GENES: SMALL, BIG_GENES: BIG}
 
 DIST = MAP["dist"].astype(jnp.float32)
 KIND = MAP["kind"]
@@ -51,6 +59,19 @@ class Memory(NamedTuple):
     lit: jax.Array  # own recent bombs: step they explode
 
 
+class Seen(NamedTuple):
+    gone: jax.Array
+    foe: jax.Array
+    base_hp: jax.Array
+    ready: jax.Array  # how likely each tile is back, 0 to 1
+    live: jax.Array  # which of its own bombs have not gone off yet
+    left: jax.Array  # health left per enemy base after those bombs, 0 to 1
+    target: jax.Array  # the same, on the map
+    prey: jax.Array  # where enemies were seen, fading with time
+    danger: jax.Array  # cells about to be hit
+    heat: jax.Array  # cells that will be hit, higher when sooner
+
+
 def new_memory():
     return Memory(
         jnp.full(N * N, -1, jnp.int32), jnp.full(N * N, -99, jnp.int32), jnp.ones(TEAMS),
@@ -59,20 +80,39 @@ def new_memory():
 
 
 def unpack(genes):
+    """Split a flat list of genes into layers. Its length says which network it is."""
     out, i = [], 0
-    for shape, size in zip(SHAPES, SIZES):
+    for shape in LAYOUTS[genes.shape[-1]]:
+        size = int(np.prod(shape))
         out.append(genes[..., i:i + size].reshape(genes.shape[:-1] + shape))
         i += size
     return out
 
 
-def act(genes, me, o, m):
-    """Choose an action. `me` is the agent's team number, `o` its observation."""
-    w1, b1, w2, b2, decay, v1, c1, v2, skip = unpack(genes)
+def grow(genes):
+    """The same small network written as a big one. It plays identically."""
+    if genes.shape[-1] == BIG_GENES:
+        return genes
+    w1, b1, w2, b2, decay, v1, c1, v2, skip = unpack(jnp.asarray(genes))
+    h, lead = b2.shape[-1], genes.shape[:-1]
+    heads = BIG[3][0]
+
+    def widen(x):  # the new heads sit between the old ones and the other inputs, axis -1
+        gap = jnp.zeros(x.shape[:-1] + (heads - h,))
+        return jnp.concatenate([x[..., :6 + h], gap, x[..., 6 + h:]], -1)
+
+    parts = [w1, b1, w2, b2, decay, jnp.swapaxes(widen(jnp.swapaxes(v1, -1, -2)), -1, -2), c1, v2, widen(skip)]
+    out = []
+    for x, shape in zip(parts, BIG):
+        pad = [(0, 0)] * len(lead) + [(0, b - a) for a, b in zip(x.shape[len(lead):], shape)]
+        out.append(jnp.pad(x, pad).reshape(lead + (-1,)))
+    return jnp.concatenate(out, -1)
+
+
+def look(me, o, m):
+    """Update the memory from the current view and work out what is where."""
     t, pos, facing = o["step"], o["pos"], o["facing"]
     view = o["view"]
-
-    # Update the memory from the current view.
     xy = jnp.stack([pos // N, pos % N]) + CONE[facing]
     seen = view[:, 0] > 0
     cell = jnp.clip(xy[:, 0], 0, N - 1) * N + jnp.clip(xy[:, 1], 0, N - 1)
@@ -97,9 +137,43 @@ def act(genes, me, o, m):
     blast = REACH[cell]  # visible cells, cells
     danger = (blast & (boom & (fuse <= 1))[:, None]).any(0)  # about to explode
     heat = (blast * (boom * jnp.exp(-fuse / 2.0))[:, None]).max(0)
+    return Seen(gone, foe, base_hp, ready, live, left, target, prey, danger, heat)
+
+
+def poses(o):
+    """Cell and direction after each action: forward, backward, left, right, stay, bomb."""
+    pos, facing, ok = o["pos"], o["facing"], o["mask"]
+    step = jnp.asarray(MOVES @ np.array([N, 1]))
+    after = jnp.stack(
+        [
+            jnp.where(ok[0], pos + step[facing], pos),
+            jnp.where(ok[1], pos + step[(facing + 2) % 4], pos),
+            pos, pos, pos, pos,
+        ]
+    )
+    return after, jnp.stack([facing, facing, (facing + 3) % 4, (facing + 1) % 4, facing, facing])
+
+
+def remember(seen, o, m, choice):
+    """The memory to carry into the next round, with any bomb just placed."""
+    k = o["step"] % 6
+    bombed = (choice == BOMB) & (o["bombs"] > 0) & (o["frozen"] == 0)
+    return Memory(
+        seen.gone, seen.foe, seen.base_hp, m.mine.at[k].set(o["pos"]),
+        m.lit.at[k].set(jnp.where(bombed, o["step"] + FUSE + 1, -1)),
+    )
+
+
+def act(genes, me, o, m):
+    """Choose an action. `me` is the agent's team number, `o` its observation."""
+    w1, b1, w2, b2, decay, v1, c1, v2, skip = unpack(genes)
+    t, pos, ok = o["step"], o["pos"], o["mask"]
+    seen = look(me, o, m)
+    gone, ready, live, left, target = seen.gone, seen.ready, seen.live, seen.left, seen.target
+    prey, danger, heat = seen.prey, seen.danger, seen.heat
     stock = jnp.minimum(o["bombs"], 10) / 5.0
     clock = 1.0 - t / STEPS
-    near_target = (REACH[:, base] * left).max(1)
+    near_target = (REACH[:, MAP["base"]] * left).max(1)
 
     f = jnp.stack(
         [
@@ -112,20 +186,10 @@ def act(genes, me, o, m):
     ).astype(jnp.float32)
     worth = jnp.tanh(f @ w1 + b1) @ w2 + b2  # cells, heads
 
-    # Pose after each action: forward, backward, left, right, stay, bomb.
-    step = jnp.asarray(MOVES @ np.array([N, 1]))
-    ok = o["mask"]
-    after = jnp.stack(
-        [
-            jnp.where(ok[0], pos + step[facing], pos),
-            jnp.where(ok[1], pos + step[(facing + 2) % 4], pos),
-            pos, pos, pos, pos,
-        ]
-    )
-    turn = jnp.stack([facing, facing, (facing + 3) % 4, (facing + 1) % 4, facing, facing])
+    after, turn = poses(o)
     d = DIST[after * 4 + turn]  # actions, cells
     rate = 0.05 + jax.nn.softplus(decay)
-    pull = jnp.stack([(jnp.exp(-rate[h] * d) * worth[:, h]).sum(1) for h in range(HEADS)], -1)
+    pull = jnp.stack([(jnp.exp(-rate[h] * d) * worth[:, h]).sum(1) for h in range(len(decay))], -1)
 
     in_reach = REACH[pos]
     foes_hit = (in_reach * prey).sum()
@@ -155,10 +219,4 @@ def act(genes, me, o, m):
     score = jnp.tanh(a @ v1 + c1) @ v2 + a @ skip
     choice = jnp.argmax(jnp.where(ok, score, -jnp.inf))
 
-    k = t % 6
-    bombed = (choice == BOMB) & (o["bombs"] > 0) & (o["frozen"] == 0)
-    memory = Memory(
-        gone, foe, base_hp,
-        m.mine.at[k].set(pos), m.lit.at[k].set(jnp.where(bombed, t + FUSE + 1, -1)),
-    )
-    return choice, memory
+    return choice, remember(seen, o, m, choice)
