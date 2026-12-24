@@ -55,12 +55,13 @@ class Overflow:
         return action
 
 
-# The match plan, fixed before any match was played. The Novice game has no
-# luck in it, so the same line-up always gives the same match. The test is
-# therefore every possible line-up once, not one line-up many times:
+# The match plan, fixed before any match was played: every possible line-up.
 #   main result   the 20 ways to give each side three of the six seats
 #   also shown    one of ours among five of theirs, and the reverse (6 each)
 # A side wins a match when its seats average the higher score.
+# The game deals with bombs that go off in the same round in Python's set order,
+# which changes every time it starts, so a line-up does not always give the same
+# match. --repeat plays the whole plan again with other orders.
 def line_ups():
     from itertools import combinations
     return [(n, seats) for n in (3, 1, 5) for seats in combinations(range(6), n)]
@@ -95,7 +96,9 @@ def match(job):
 def main():
     import argparse
     import json
+    import os
     from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
 
     import numpy as np
 
@@ -103,13 +106,16 @@ def main():
     ap.add_argument("agent")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--rules", action="store_true", help="their rule-based bot, not the trained network")
+    ap.add_argument("--repeat", type=int, default=5, help="times to play every line-up")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out")
     args = ap.parse_args()
     genes = np.load(args.agent)["genes"]
-    plan = line_ups()
-    with ProcessPoolExecutor(args.workers) as pool:
-        scores = list(pool.map(match, [(seats, genes, args.repo, args.rules) for _, seats in plan]))
+    plan, scores = line_ups() * args.repeat, []
+    for i in range(args.repeat):
+        os.environ["PYTHONHASHSEED"] = str(i + 1)  # read by the new worker processes
+        with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
+            scores += pool.map(match, [(seats, genes, args.repo, args.rules) for _, seats in line_ups()])
     rows = []
     for (n, seats), total in zip(plan, scores):
         us = np.isin(range(6), seats)

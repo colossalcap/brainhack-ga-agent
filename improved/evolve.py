@@ -107,6 +107,15 @@ def exam(key, genes, rivals, games):
     return jax.vmap(one)(jax.random.split(k2, games), pick, jnp.arange(games) % SEATS).mean()
 
 
+def broad_exam(key, genes, rivals, games):
+    """The exam above and the three strategies nobody trains on, a quarter each."""
+    part, names = games // 24 * 6, levels.HELD_OUT
+    parts = [exam(key, genes, rivals, part)]
+    for i in (levels.STYLES.index(n) for n in names):
+        parts.append(levels.score(key, genes, rivals, len(rivals), part, 5, i, i + 1)[0].mean())
+    return sum(parts) / len(parts)
+
+
 def save(path, **arrays):
     """Write to a temporary file first, so a disconnect cannot leave half a file."""
     temp = path.with_name("temp_" + path.name)
@@ -128,6 +137,8 @@ def main():
     ap.add_argument("--size", choices=["small", "big"], default="small")
     ap.add_argument("--levels", action="store_true", help="work up through the levels in levels.py")
     ap.add_argument("--level-minutes", type=float, default=5, help="longest time spent on one new level")
+    ap.add_argument("--styles", type=float, default=0, help="share of games against the scripted enemies in levels.py")
+    ap.add_argument("--broad-exam", action="store_true", help="also examine against the strategies nobody trains on")
     ap.add_argument("--level-step", type=float, default=0, help="mutation size to go back up to on each new level")
     ap.add_argument("--min-step", type=float, default=0.003, help="mutation never gets smaller than this")
     ap.add_argument("--focus", type=int, default=0,
@@ -148,6 +159,7 @@ def main():
     genes = policy.GENES
     if args.size == "big":
         genes, rivals = policy.BIG_GENES, policy.grow(rivals)
+    examine = broad_exam if args.broad_exam else exam
     n, half = args.population, args.league // 2
     state = out / "state.npz"
     if state.exists():  # carry on where the last run stopped
@@ -192,6 +204,9 @@ def main():
         if args.levels:
             share = jnp.asarray(levels.mix(c["stage"]))
             test = lambda k, p, games: levels.evaluate(k, p, league, size, games, share)
+        elif args.styles:
+            share = jnp.array([0, 0, 0, 0, 1 - args.styles, args.styles])
+            test = lambda k, p, games: levels.evaluate(k, p, league, size, games, share)
         else:
             test = lambda k, p, games: evaluate(k, p, league, size, games, p_random)
         fit = test(k1, pop, games)
@@ -232,9 +247,9 @@ def main():
             c["league_n"] = min(c["league_n"] + 1, args.league)
             row["vs_random"] = float(evaluate(jax.random.key(999), jnp.asarray(champion)[None], league, 1, 96, 1.0)[0])
             # A new best has to beat the record twice, on different games.
-            row["vs_rivals"] = float(exam(k5, jnp.asarray(champion), rivals, 960))
+            row["vs_rivals"] = float(examine(k5, jnp.asarray(champion), rivals, 960))
             if row["vs_rivals"] > c["best"]:
-                again = float(exam(k6, jnp.asarray(champion), rivals, 1920))
+                again = float(examine(k6, jnp.asarray(champion), rivals, 1920))
                 if again > c["best"]:
                     best_genes = champion
                     if again > c["best"] + 5 or c["best"] < 0:  # small gains do not reset the clock
