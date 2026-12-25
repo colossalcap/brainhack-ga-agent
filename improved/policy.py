@@ -164,8 +164,8 @@ def remember(seen, o, m, choice):
     )
 
 
-def act(genes, me, o, m):
-    """Choose an action. `me` is the agent's team number, `o` its observation."""
+def judge(genes, me, o, m):
+    """Score every action. `me` is the agent's team number, `o` its observation."""
     w1, b1, w2, b2, decay, v1, c1, v2, skip = unpack(genes)
     t, pos, ok = o["step"], o["pos"], o["mask"]
     seen = look(me, o, m)
@@ -217,6 +217,11 @@ def act(genes, me, o, m):
         -1,
     ).astype(jnp.float32)
     score = jnp.tanh(a @ v1 + c1) @ v2 + a @ skip
-    choice = jnp.argmax(jnp.where(ok, score, -jnp.inf))
+    return jnp.where(ok, score, -jnp.inf), seen
 
+
+def act(genes, me, o, m):
+    """Choose the action that scores best."""
+    score, seen = judge(genes, me, o, m)
+    choice = jnp.argmax(score)
     return choice, remember(seen, o, m, choice)

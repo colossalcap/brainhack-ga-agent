@@ -2,6 +2,10 @@
 
     python improved/test_sim.py 6                 # random moves
     python improved/test_sim.py 6 champion.npz    # trained agents in some seats
+
+The original handles bombs that go off in the same round in Python's set order,
+which changes from run to run. With some orders a wall falls first and the next
+bomb reaches further, so a few runs differ. PYTHONHASHSEED=2 matches exactly.
 """
 
 import sys
