@@ -1,12 +1,21 @@
-"""Matches against Overflow, the Novice 1st runner-up of TIL-AI 2026.
+"""Matches against other teams' published bots from TIL-AI 2026.
+
+The one to beat is Overflow, the Novice 1st runner-up. melanie-minions and
+NoBrainNoHack are part of the exam that picks between our agents.
 
 Their code is not copied here. Clone it, and get the trained network with Git LFS:
 
     git clone https://github.com/Overflow-Brainhack/til-26-overflow
     cd til-26-overflow && git lfs pull --include ae/models/ppo.pt
 
-Nothing here is used in training.
+    git clone https://github.com/ethankok/til-ai-2026-melanie-minions
+    git clone https://github.com/thenewgoat/til-ai-26-nobrainnohack-AE-NLP
+
+Nothing here is used in training, and Overflow is never used to pick an agent.
 """
+
+import os
+import re
 
 import sys
 from pathlib import Path
@@ -55,6 +64,30 @@ class Overflow:
         return action
 
 
+class Rules:
+    """The rule-based bot of melanie-minions or NoBrainNoHack, set up as their
+    Dockerfile does. melanie-minions also asked a small trained network when its
+    rules were unsure. That network is not published, so it plays without it."""
+
+    def __init__(self, repo):
+        ae = Path(repo) / "ae"
+        text = (ae / "Dockerfile").read_text(encoding="utf-8")
+        os.environ.update(re.findall(r"^ENV (AE_\w+)=([^\s$]+)", text, re.M))
+        if str(ae / "src") not in sys.path:
+            sys.path.insert(0, str(ae / "src"))
+        from ae_manager import AEManager
+        self.bot = AEManager()
+
+    def act(self, obs):
+        # Their server hands the bot plain lists.
+        plain = lambda v: v.tolist() if hasattr(v, "tolist") else [plain(x) for x in v] if isinstance(v, (list, tuple)) else v
+        return int(self.bot.ae({k: plain(v) for k, v in obs.items()}))
+
+
+def opponent(repo, rules):
+    return Overflow(repo, rules) if "overflow" in Path(repo).name.lower() else Rules(repo)
+
+
 # The match plan, fixed before any match was played: every possible line-up.
 #   main result   the 20 ways to give each side three of the six seats
 #   also shown    one of ours among five of theirs, and the reverse (6 each)
@@ -69,7 +102,6 @@ def line_ups():
 
 def match(job):
     """Plays one line-up. Returns every seat's score."""
-    import os
     os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
     here = Path(__file__).resolve().parent
     sys.path[:0] = [str(here), str(here.parent), str(here.parent / "ga")]
@@ -83,7 +115,7 @@ def match(job):
     cfg.env.novice, cfg.env.render_mode = True, None
     env = Bomberman(cfg)
     env.reset(seed=0)
-    players = [Player("improved", genes, i) if i in ours else Overflow(repo, rules) for i in range(6)]
+    players = [Player("improved", genes, i) if i in ours else opponent(repo, rules) for i in range(6)]
     total = np.zeros(6)
     for _ in range(200):
         for a in [p.act(env.observations[f"agent_{i}"]) for i, p in enumerate(players)]:
@@ -96,13 +128,12 @@ def match(job):
 def main():
     import argparse
     import json
-    import os
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
 
     import numpy as np
 
-    ap = argparse.ArgumentParser(description="Play every line-up against Overflow.")
+    ap = argparse.ArgumentParser(description="Play every line-up against another team's bot.")
     ap.add_argument("agent")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--rules", action="store_true", help="their rule-based bot, not the trained network")

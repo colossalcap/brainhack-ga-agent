@@ -36,6 +36,15 @@ class Taste(NamedTuple):
     fade: jax.Array | float = 0.93  # how fast far targets lose value per round
 
 
+class Mind(NamedTuple):
+    """What search.py evolves on top. The teacher itself plays without it."""
+    beyond: jax.Array  # extra worth of ending the search in each pose
+    base: jax.Array  # multiplies the worth of a bomb on a base
+    prey: jax.Array  # the same for a bomb near an enemy
+    chase: jax.Array  # worth of a bomb where an enemy could walk to
+    threat: jax.Array  # cost of a round spent where a seen enemy can bomb us
+
+
 class Route(NamedTuple):
     pose: jax.Array  # cell * 4 + direction
     points: jax.Array
@@ -63,12 +72,16 @@ NEXT = _table()
 # Breakable walls count as closed here; policy.DIST knows the long way round.
 _free = sim.open_moves(jnp.stack([MAP["right"], MAP["down"]]), jnp.arange(N * N))
 _c, _f = jnp.divmod(jnp.arange(N * N * 4), 4)
+# Averages over the cells an enemy could reach in the next three moves.
+_close = policy.DIST.reshape(N * N, 4, N * N).min(1) <= 3
+NEARBY = _close / _close.sum(1, keepdims=True)
 OPEN = jnp.stack([_free[_c, _f], _free[_c, (_f + 2) % 4]] + [jnp.ones(N * N * 4, bool)] * 4, 1)
 
 
-def act(taste, me, o, m):
+def act(taste, me, o, m, think=None):
     """One move, and the memory to carry on."""
     seen = policy.look(me, o, m)
+    mind = think(me, o, seen) if think else Mind(0.0, 1.0, 1.0, 0.0, 0.0)
     t = o["step"]
     worth = jnp.stack([0.0, taste.recon, taste.mission, taste.resource])[MAP["kind"]]
     back = jnp.where(seen.gone < 0, 0, seen.gone + MAP["respawn"])  # when each tile returns
@@ -81,6 +94,7 @@ def act(taste, me, o, m):
     at_base = policy.REACH[:, MAP["base"]]  # cells, bases
     near = policy.REACH @ (seen.prey * (jnp.arange(N * N) != o["pos"]))
     near = jnp.minimum(near, 1.5)
+    around = NEARBY @ near if think else near
 
     # What lies beyond the search: the best target, less the further away it is.
     d = policy.DIST  # poses, cells
@@ -88,7 +102,7 @@ def act(taste, me, o, m):
     pull = worth * taste.fade ** (d + wait) * (d > 0)
     armed = jnp.where(o["bombs"] > 0, 1.0, 0.3)
     aim = (at_base * (seen.left > 0.01)).max(1) * taste.base * armed
-    beyond = jnp.maximum(pull.max(1), (aim * taste.fade ** (d + 1)).max(1))
+    beyond = jnp.maximum(pull.max(1), (aim * taste.fade ** (d + 1)).max(1)) + mind.beyond
 
     start = Route(
         jnp.full(WIDTH, o["pos"] * 4 + face), jnp.where(jnp.arange(WIDTH) == 0, 0.0, -jnp.inf),
@@ -103,12 +117,13 @@ def act(taste, me, o, m):
         got = (moves < 2) & ok & (t + k >= back[c]) & ~jnp.take_along_axis(r.taken, c, 1)
         here = r.pose // 4
         hit = at_base[here] & (r.left > 0.01)  # routes, bases
-        gain = jnp.where(hit.any(1), taste.base, 0) + taste.prey * near[here] * ~r.aimed * 0.9 ** k
+        foe = taste.prey * mind.prey * near[here] + mind.chase * around[here]
+        gain = jnp.where(hit.any(1), taste.base * mind.base, 0) + foe * ~r.aimed * 0.9 ** k
         drop = (r.bombs > 0) & (t + k + FUSE + 1 < STEPS) & (gain > 0)
         ok = ok & ((moves != BOMB) | drop[:, None])
         hurt = (blast[:, c] & (fuse == k)[:, None, None]).sum(0)
         earned = got * worth[c] + (moves == BOMB) * gain[:, None]
-        points = r.points[:, None] + 0.97 ** k * (earned - taste.hurt * hurt)
+        points = r.points[:, None] + 0.97 ** k * (earned - taste.hurt * hurt - mind.threat * near[c] * 0.8 ** k)
         points = jnp.where(ok, points, -jnp.inf).reshape(-1)
         rank = points + 0.97 ** k * beyond[pose].reshape(-1)
         # Keep only the best route to each pose, or copies would fill the list.

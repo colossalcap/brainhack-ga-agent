@@ -25,9 +25,12 @@ class Player:
         import jax
         import baseline
         import policy
+        import search
         self.jax, self.name, self.team, self.genes = jax, name, team, genes
         if name == "improved":
-            self.memory, self.fn = policy.new_memory(), _jit(policy.act, "improved")
+            # The search agent has far fewer genes than either network.
+            how = search.act if len(genes) == search.GENES else policy.act
+            self.memory, self.fn = policy.new_memory(), _jit(how, how.__module__)
         elif name == "hackathon":
             self.memory, self.fn = np.zeros(875, np.float32), _jit(baseline.act, "hackathon")
 
