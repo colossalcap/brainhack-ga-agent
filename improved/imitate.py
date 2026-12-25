@@ -25,7 +25,7 @@ from sim import STEPS, TEAMS
 STUDENT, TEACHER, OTHER = 0, 1, 2
 
 
-@partial(jax.jit, static_argnames="games")
+@partial(teacher.jit, static=(4,))
 def rollout(key, genes, taste, foes, games, p_teacher):
     """Play games with mixed seats and note the teacher's move in every position."""
     who = jnp.arange(TEAMS)

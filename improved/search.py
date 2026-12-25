@@ -122,7 +122,7 @@ def _games(key, foes, games, styles):
     return seats, game._replace(kind=kind), pick
 
 
-@partial(jax.jit, static_argnames=("games", "chunk"))
+@partial(teacher.jit, static=(3, 5))
 def evaluate(key, pop, foes, games, styles, chunk):
     """Mean score of each individual over the same games."""
     k1, k2 = jax.random.split(key)
@@ -132,7 +132,7 @@ def evaluate(key, pop, foes, games, styles, chunk):
     return jax.lax.map(one, pop, batch_size=chunk)
 
 
-@partial(jax.jit, static_argnames=("games", "style"))
+@partial(teacher.jit, static=(3, 4))
 def _exam(key, genes, rivals, games, style):
     k1, k2 = jax.random.split(key)
     pick = jax.random.randint(k1, (games, TEAMS), 0, len(rivals))
@@ -149,9 +149,13 @@ def exam(key, genes, rivals, games):
     return [float(p.mean()) for p in parts]
 
 
-@partial(jax.jit, static_argnames="kinds")
-def _versus(key, a, b, kinds, ours):
-    """One game between two agents, three seats each or any other split."""
+@partial(teacher.jit, static=(2,))
+def _versus(a, b, kinds, ours):
+    """Games between two agents. `ours` says which seats the first one takes."""
+    return jax.vmap(lambda o: _match(a, b, kinds, o))(ours)
+
+
+def _match(a, b, kinds, ours):
     who = jnp.arange(TEAMS)
     moves = {"search": act, "network": policy.act}
     memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
@@ -175,7 +179,7 @@ def versus(a, b):
     from itertools import combinations
     kinds = tuple("search" if len(g) == GENES else "network" for g in (a, b))
     ours = jnp.asarray([np.isin(range(TEAMS), c) for c in combinations(range(TEAMS), 3)])
-    total = np.asarray(jax.vmap(lambda x: _versus(None, a, b, kinds, x))(ours))
+    total = np.asarray(_versus(a, b, kinds, ours))
     ours = np.asarray(ours)
     us = (total * ours).sum(1) / 3
     them = (total * ~ours).sum(1) / 3

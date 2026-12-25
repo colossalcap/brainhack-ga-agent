@@ -11,6 +11,7 @@ see is about to go off. Past the end of the search it heads for the best target.
 
 import argparse
 import json
+from functools import partial
 from typing import NamedTuple
 
 import jax
@@ -76,6 +77,28 @@ _c, _f = jnp.divmod(jnp.arange(N * N * 4), 4)
 _close = policy.DIST.reshape(N * N, 4, N * N).min(1) <= 3
 NEARBY = _close / _close.sum(1, keepdims=True)
 OPEN = jnp.stack([_free[_c, _f], _free[_c, (_f + 2) % 4]] + [jnp.ones(N * N * 4, bool)] * 4, 1)
+
+
+def jit(fn, static=()):
+    """jax.jit, with the big map tables passed in as inputs.
+
+    Left inside the program as constants they make it very slow to compile for a GPU."""
+    import sys
+    here = sys.modules[__name__]
+    tables = [(policy, "DIST"), (policy, "REACH"), (here, "NEXT"), (here, "OPEN"), (here, "NEARBY")]
+
+    @partial(jax.jit, static_argnums=tuple(i + 1 for i in static))
+    def inner(values, *args):
+        real = [getattr(m, n) for m, n in tables]
+        for (m, n), v in zip(tables, values):
+            setattr(m, n, v)
+        try:
+            return fn(*args)
+        finally:
+            for (m, n), v in zip(tables, real):
+                setattr(m, n, v)
+
+    return lambda *args: inner([getattr(m, n) for m, n in tables], *args)
 
 
 def act(taste, me, o, m, think=None):
@@ -182,7 +205,7 @@ def score(key, taste, rivals, games, style=None):
     ones = jnp.ones(TEAMS, bool)
     game = levels.Setup(ones, ones, jnp.ones(4, bool), jnp.full(TEAMS, kind))
     one = lambda k, f, s: play(k, taste, rivals[f], game, s)
-    return jax.jit(jax.vmap(one))(jax.random.split(k2, games), pick, jnp.arange(games) % TEAMS)
+    return jit(jax.vmap(one))(jax.random.split(k2, games), pick, jnp.arange(games) % TEAMS)
 
 
 def tune(minutes, foes, games, tries=24, seed=0):
@@ -197,7 +220,7 @@ def tune(minutes, foes, games, tries=24, seed=0):
     game = levels.Setup(ones, ones, jnp.ones((games, 4), bool), jnp.asarray(kind))
     seats = jnp.arange(games) % TEAMS
 
-    @jax.jit
+    @jit
     def trial(key, tastes):
         k1, k2 = jax.random.split(key)
         pick = jax.random.randint(k1, (games, TEAMS), 0, len(foes))
