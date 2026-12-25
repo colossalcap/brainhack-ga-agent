@@ -61,7 +61,7 @@ def act(genes, me, o, m):
 
     def think(me, o, seen):
         stock, clock = jnp.minimum(o["bombs"], 10) / 5.0, 1.0 - o["step"] / STEPS
-        near_target = (policy.REACH[:, MAP["base"]] * seen.left).max(1)
+        near_target = teacher.settle(policy.REACH[:, MAP["base"]] * seen.left).max(1)
         kind, prey, ones = MAP["kind"], seen.prey, jnp.ones(N * N)
         prey = prey * (jnp.arange(N * N) != o["pos"])
         f = jnp.stack(

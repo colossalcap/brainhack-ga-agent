@@ -101,9 +101,15 @@ def jit(fn, static=()):
     return lambda *args: inner([getattr(m, n) for m, n in tables], *args)
 
 
+# Keeps the GPU compiler from merging the steps on either side. Filling a big table
+# and taking its maximum in one merged step takes it minutes to compile, and split in
+# two it takes well under a second.
+settle = jax.lax.optimization_barrier
+
+
 def act(taste, me, o, m, think=None):
     """One move, and the memory to carry on."""
-    seen = policy.look(me, o, m)
+    seen = settle(policy.look(me, o, m))
     mind = think(me, o, seen) if think else Mind(0.0, 1.0, 1.0, 0.0, 0.0)
     t = o["step"]
     worth = jnp.stack([0.0, taste.recon, taste.mission, taste.resource])[MAP["kind"]]
@@ -117,15 +123,18 @@ def act(taste, me, o, m, think=None):
     at_base = policy.REACH[:, MAP["base"]]  # cells, bases
     near = policy.REACH @ (seen.prey * (jnp.arange(N * N) != o["pos"]))
     near = jnp.minimum(near, 1.5)
-    around = NEARBY @ near if think else near
+    near = settle(near)
+    around = settle(NEARBY @ near) if think else near
 
     # What lies beyond the search: the best target, less the further away it is.
     d = policy.DIST  # poses, cells
     wait = jnp.maximum(back[None] - t - d, 0)
-    pull = worth * taste.fade ** (d + wait) * (d > 0)
+    fade = lambda rounds: jnp.exp(jnp.log(taste.fade) * rounds)
+    pull = worth * fade(d + wait) * (d > 0)
     armed = jnp.where(o["bombs"] > 0, 1.0, 0.3)
-    aim = (at_base * (seen.left > 0.01)).max(1) * taste.base * armed
-    beyond = jnp.maximum(pull.max(1), (aim * taste.fade ** (d + 1)).max(1)) + mind.beyond
+    aim = settle(at_base * (seen.left > 0.01)).max(1) * taste.base * armed
+    beyond = jnp.maximum(settle(pull).max(1), settle(aim * fade(d + 1)).max(1)) + mind.beyond
+    blast, back, beyond = settle((blast, back, beyond))
 
     start = Route(
         jnp.full(WIDTH, o["pos"] * 4 + face), jnp.where(jnp.arange(WIDTH) == 0, 0.0, -jnp.inf),
@@ -134,7 +143,7 @@ def act(taste, me, o, m, think=None):
     moves = jnp.arange(6)
 
     def deeper(r, k):
-        pose = NEXT[r.pose]  # routes, moves
+        pose = settle(NEXT[r.pose])  # routes, moves
         ok = jnp.where(k == 0, o["mask"][None], OPEN[r.pose])
         c = pose // 4
         got = (moves < 2) & ok & (t + k >= back[c]) & ~jnp.take_along_axis(r.taken, c, 1)
@@ -144,16 +153,16 @@ def act(taste, me, o, m, think=None):
         gain = jnp.where(hit.any(1), taste.base * mind.base, 0) + foe * ~r.aimed * 0.9 ** k
         drop = (r.bombs > 0) & (t + k + FUSE + 1 < STEPS) & (gain > 0)
         ok = ok & ((moves != BOMB) | drop[:, None])
-        hurt = (blast[:, c] & (fuse == k)[:, None, None]).sum(0)
+        hurt = settle(blast[:, c] & (fuse == k)[:, None, None]).sum(0)
         earned = got * worth[c] + (moves == BOMB) * gain[:, None]
         points = r.points[:, None] + 0.97 ** k * (earned - taste.hurt * hurt - mind.threat * near[c] * 0.8 ** k)
-        points = jnp.where(ok, points, -jnp.inf).reshape(-1)
+        points, got = settle((jnp.where(ok, points, -jnp.inf).reshape(-1), got))
         rank = points + 0.97 ** k * beyond[pose].reshape(-1)
         # Keep only the best route to each pose, or copies would fill the list.
-        order = jnp.argsort(-rank)
-        p, u = pose.reshape(-1)[order], points[order]
+        order = settle(jnp.argsort(-rank))
+        p, u = settle((pose.reshape(-1)[order], points[order]))
         twin = jnp.tril((p[:, None] == p) & (jnp.abs(u[:, None] - u) < 1e-3), -1).any(1)
-        pick = order[jnp.argsort(twin, stable=True)[:WIDTH]]
+        pick = settle(order[jnp.argsort(settle(twin), stable=True)[:WIDTH]])
         i, a = pick // 6, pick % 6
         c, bomb = c.reshape(-1)[pick], a == BOMB
         new = Route(
