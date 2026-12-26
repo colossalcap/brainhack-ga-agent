@@ -1,4 +1,4 @@
-"""Evolve the copied network with an evolution strategy (OpenAI-ES).
+"""Evolve the copied network with an evolution strategy.
 
     python improved/es.py --minutes 180 --start copied.npz --foes a.npz b.npz --out runs/es
 
