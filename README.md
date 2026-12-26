@@ -94,6 +94,8 @@ bash improved/colab.sh 30 "0 1"
 |---|---|---|---|
 | Best agent from the genetic algorithm | 30 | 35 | 82 |
 | Network copying my own planning bot | 31 | 34 | 72 |
+| The same network after 43 minutes of an evolution strategy | 37 | 36 | 85 |
+| The same network after 125 minutes of an evolution strategy | 32 | 38 | 84 |
 | The same network after 43 minutes of PPO | **84** | **81** | **100** |
 
 The PPO agent averaged 326 points against Overflow's 257. Alone against five of Overflow's agents, it won 28 of 30 matches. A move takes about 1 ms on my PC, without a GPU.
@@ -112,6 +114,7 @@ How it was tested:
 3. **Looking ahead, like a chess engine** (`improved/search.py`). It searches 12 moves ahead and evolution tunes how it scores positions. It won 19 of 100 against NoBrainNoHack, fewer than the network it was meant to replace.
 4. **Copying my own planning bot** (`improved/teacher.py`, `improved/imitate.py`). The network learned to make the same move about 90% of the time. That only matched the best evolved agent, but it was a much better place to start from.
 5. **PPO from that network** (`improved/ppo.py`). PPO learns from every move, while evolution only sees the final score. It trains against older versions of itself, evolved agents and scripted styles, and a larger network that starts at zero adds corrections to the copied one.
+6. **A smarter evolution from the same network** (`improved/es.py`), to check whether the starting point alone explained the win. It tries small random changes around one network and moves in the direction that worked on average. With the same 43 minutes, the same type of GPU and the same training opponents, it improved a little and then stopped. PPO could also use a larger network, so this compares the two setups, not only the two methods.
 
 The steps changed more than one thing at a time, so this doesn't show how much each part of the last one helped.
 
