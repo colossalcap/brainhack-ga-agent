@@ -244,7 +244,7 @@ def main():
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    read = lambda p: jnp.asarray(np.load(p)["genes"])
+    read = lambda p: jnp.asarray(np.load(p)["genes"], jnp.float32)  # some are saved in half precision
     foes = jnp.concatenate([policy.grow(jnp.atleast_2d(read(p))) for p in args.foes])
     rivals = policy.grow(read(RIVALS))
     key = jax.random.key(args.seed)
