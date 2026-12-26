@@ -1,7 +1,7 @@
 """Matches between several teams' published bots, all in the same game.
 
     python improved/arena.py qualify --teams <folder with the clones> --out qualify.json
-    python improved/arena.py final --agent improved/agents/ppo.npz --teams <folder> \\
+    python improved/arena.py final --agent improved/agents/ppo_final.npz --teams <folder> \\
         --rivals overflow benbotv3 nobrainnohack --out final.json
 
 "qualify" gives six bots one seat each and never includes ours. The three with the

@@ -88,7 +88,7 @@ bash improved/colab.sh 30 "0 1"
 
 ![A typical match, my agents in blue and Overflow in red](improved/rematch.gif)
 
-*A typical match, not the best one: its winning margin is the closest to the median of the 100.*
+*A typical match for the agent after 43 minutes of PPO, not its best one: its winning margin is the closest to the median of the 100.*
 
 | Matches won out of 100, three agents each | Overflow | NoBrainNoHack | melanie-minions |
 |---|---|---|---|
@@ -96,16 +96,47 @@ bash improved/colab.sh 30 "0 1"
 | Network copying my own planning bot | 31 | 34 | 72 |
 | The same network after 43 minutes of an evolution strategy | 37 | 36 | 85 |
 | The same network after 125 minutes of an evolution strategy | 32 | 38 | 84 |
-| The same network after 43 minutes of PPO | **84** | **81** | **100** |
+| The same network after 43 minutes of PPO | 84 | 81 | 100 |
+| The same agent after about an hour more of PPO, mostly on a faster GPU | **99** | **96** | **100** |
 
-The PPO agent averaged 326 points against Overflow's 257. Alone against five of Overflow's agents, it won 28 of 30 matches. A move takes about 1 ms on my PC, without a GPU.
+The final agent (`improved/agents/ppo_final.npz`) averaged 367 points against Overflow's 222. Alone against five of Overflow's agents, it won all 30 matches. A move takes about 1 ms on my PC, without a GPU.
 
 How it was tested:
 
 - Every way to split the six seats three against three (20 line-ups), played five times each in the organisers' original game. A side wins if its agents average the higher score.
-- None of these three teams' bots were used in training, and the agent was not chosen by its results against Overflow.
+- No other team's bot was used in training. The final agent was picked from three later versions by its results against melanie-minions and Turingers only.
 - These are offline matches on my own computer against the bots each team published. They are not an official rematch and don't change the event's results.
-- melanie-minions' bot also used a small trained network that isn't published, so it plays without it here. NoBrainNoHack plays its default scripted bot.
+- melanie-minions' bot also used a small trained network that isn't published, so it plays without it here. In this table NoBrainNoHack plays the default scripted bot from their [first repository](https://github.com/thenewgoat/til-ai-26-nobrainnohack-AE-NLP).
+
+### The arena
+
+For a last test, four bots played in the same match. I looked for teams that had published a bot and let six of them play a qualifier, without mine:
+
+| Qualifier, 120 matches, one agent each | Average score | Finished first |
+|---|---|---|
+| [Overflow](https://github.com/Overflow-Brainhack/til-26-overflow), Novice first runner-up | 428 | 42 |
+| [BenBotV3](https://github.com/Rz108/tilai-26-benbotv3), 5th in Advanced by their own account | 424 | 36 |
+| [NoBrainNoHack](https://github.com/shiverin/til-ai-26), the version from the finals | 415 | 34 |
+| [melanie-minions](https://github.com/ethankok/til-ai-2026-melanie-minions) | 268 | 4 |
+| [Turingers](https://github.com/edwardlaiyc/Turingers-TIL-AI-26) | 175 | 4 |
+| [Pandamonium](https://github.com/Manutd1234/BrainHack-TIL-AI), Novice champions | -422 | 0 |
+
+Pandamonium's row says nothing about the bot that won the Novice category. Their trained network isn't published, and the rules in the repository fail on every move, so the bot walks forward all match. Turingers and melanie-minions also play without their trained networks.
+
+The top three then played my agent:
+
+| Final, 144 matches | Average score | Finished first |
+|---|---|---|
+| **My agent** | **358** | **99** |
+| BenBotV3 | 247 | 23 |
+| Overflow | 224 | 11 |
+| NoBrainNoHack | 207 | 12 |
+
+One match was a tie for first place, so it counts twice. The game has six seats, so in every match two of the four bots had a second agent, and their two scores were averaged. Every bot got the extra seat and each starting position equally often, and the seatings were fixed before the first match. BenBotV3 was built for the Advanced category, where the maps differ, while my agent knows the Novice map.
+
+![A match from the final that my agent won on the last step](improved/arena.gif)
+
+*A highlight, not a typical match: my agent takes the lead on the last step. I picked it from the matches it won, looking for knockouts, comebacks and close finishes.*
 
 ### What I tried, in order
 
@@ -120,11 +151,18 @@ The steps changed more than one thing at a time, so this doesn't show how much e
 
 ```bash
 # Play the agent against another team's published bot
-python improved/overflow.py improved/agents/ppo.npz --repo path/to/til-26-overflow
+python improved/overflow.py improved/agents/ppo_final.npz --repo path/to/til-26-overflow
+
+# Play the arena, then find its most exciting matches (improved/arena.py lists the clones it needs)
+python improved/arena.py qualify --teams path/to/clones
+python improved/arena.py final --agent improved/agents/ppo_final.npz --teams path/to/clones \
+    --rivals overflow benbotv3 nobrainnohack --out final.json --log final_log.json
+python improved/highlight.py rank --final final.json --log final_log.json
 
 # Train it again on a GPU
 cd improved/agents
 python ../ppo.py --minutes 45 --start copied.npz --foes champion_*.npz --out ../runs/ppo
+python ../ppo.py --minutes 50 --start ppo.npz --foes champion_*.npz --out ../runs/ppo_more --seed 2
 ```
 
 ## Run the hackathon version
@@ -169,4 +207,4 @@ Training is limited by the game simulation, so more processor cores help and a G
 
 `til_environment/` is from [til-ai/til-26-ae](https://github.com/til-ai/til-26-ae) by the BrainHack TIL-AI organisers, under the MIT License in `til_environment/LICENSE`. A few comments were removed and the code is unchanged.
 
-The rematch plays the bots published by [Overflow](https://github.com/Overflow-Brainhack/til-26-overflow), [melanie-minions](https://github.com/ethankok/til-ai-2026-melanie-minions) and [NoBrainNoHack](https://github.com/thenewgoat/til-ai-26-nobrainnohack-AE-NLP). Their code isn't included here.
+The rematch and the arena play the bots published by the teams linked above. Thank you to all of them for sharing their work. Their code isn't included here.

@@ -20,7 +20,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 WEIGHTS = {
     "our_knockouts": 4.0,  # knockouts made by our agent
-    "knockouts": 3.0,      # by anyone
+    "knockouts": 3.0,      # by anyone, not counting hits on a bot's own copy
     "farming": -2.0,       # points that came from picking up tiles
     "comeback": 1.0,       # the most we were behind in the second half
     "lead_changes": 1.0,   # times the lead passed to another bot after step 20
@@ -43,12 +43,24 @@ def race(seats, log):
     return np.stack([total[:, [i for i, n in enumerate(seats) if n == b]].mean(1) for b in bots(seats)], 1)
 
 
+def knockouts(seats, log):
+    """Knockouts made by each seat at each step, without those of a bot's own copy."""
+    ko = np.array([s["ko"] for s in log])
+    frozen = np.array([s["frozen"] for s in log]) > 0
+    out = frozen & ~np.vstack([np.zeros((1, 6), bool), frozen[:-1]])
+    for t in np.flatnonzero(out.any(1)):
+        victims = {seats[i] for i in np.flatnonzero(out[t])}
+        if len(victims) == 1:
+            ko[t, [n in victims for n in seats]] = 0
+    return ko
+
+
 def facts(seats, log):
     r = race(seats, log)
     behind = r[:, 1:].max(1) - r[:, 0]
     leader = r[20:].argmax(1)
     frozen = np.array([s["frozen"] for s in log])
-    ko = np.array([s["ko"] for s in log])
+    ko = knockouts(seats, log)
     at = np.array([s["at"] for s in log])
     still = (at[5:] == at[:-5]).all(2) & (at[3:-2] == at[:-5]).all(2) & (frozen[5:] == 0)
     return dict(won=bool(behind[-1] < 0), comeback=float(max(behind[100:].max(), 0)), margin=float(-behind[-1]),
@@ -96,7 +108,8 @@ def record(args, seats):
             # Which of several bombers hit whom is not recorded, so name them only if it is clear.
             who = {seats[j] for j in by if j != i}
             news.append((step, who.pop() if len(who) == 1 else None, seats[i]))
-        kos = {b: sum(s["ko"][i] for s in steps for i in range(6) if seats[i] == b) for b in bots(seats)}
+        made = knockouts(seats, steps).sum(0)
+        kos = {b: sum(made[i] for i in range(6) if seats[i] == b) for b in bots(seats)}
         score = {b: np.mean([total[i] for i, n in enumerate(seats) if n == b]) for b in bots(seats)}
         history.append(list(score.values()))
         im = Image.new("RGB", (512, SIDE), "white")
@@ -125,7 +138,7 @@ def record(args, seats):
                 d.line(points, fill=COLOURS[b][0], width=4)
         for when, who, whom in news[-1:]:
             if step - when < 12:
-                text = f"{NAMES[who]} knocked out {NAMES[whom]}!" if who else f"{NAMES[whom]} got knocked out!"
+                text = f"{NAMES[who]} hit its own copy!" if who == whom else f"{NAMES[who]} knocked out {NAMES[whom]}!" if who else f"{NAMES[whom]} got knocked out!"
                 d.rectangle((0, 380, 512, 420), fill=COLOURS[who][0] if who else (90, 90, 90))
                 d.text((256, 400), text, font=font(18, True), fill="white", anchor="mm")
         for k, line in enumerate(["Circles are agents, squares marked B are bases.", "Points come from tiles, damaging enemies and",
