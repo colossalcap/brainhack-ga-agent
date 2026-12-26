@@ -141,7 +141,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out")
     args = ap.parse_args()
-    genes = np.load(args.agent)["genes"]
+    genes = np.load(args.agent)["genes"].astype(np.float32)
     plan, scores = line_ups() * args.repeat, []
     for i in range(args.repeat):
         os.environ["PYTHONHASHSEED"] = str(i + 1)  # read by the new worker processes

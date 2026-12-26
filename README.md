@@ -82,6 +82,48 @@ bash improved/colab.sh 30 "0 1"
 
 `improved/champion.npz` is the agent from the second run.
 
+## The rematch
+
+[Overflow](https://github.com/Overflow-Brainhack/til-26-overflow) finished as first runner-up in the Novice category and published their bot, including its trained network. So I kept going until my agent could beat it.
+
+![A typical match, my agents in blue and Overflow in red](improved/rematch.gif)
+
+*A typical match, not the best one: its winning margin is the closest to the median of the 100.*
+
+| Matches won out of 100, three agents each | Overflow | NoBrainNoHack | melanie-minions |
+|---|---|---|---|
+| Best agent from the genetic algorithm | 30 | 35 | 82 |
+| Network copying my own planning bot | 31 | 34 | 72 |
+| The same network after 43 minutes of PPO | **84** | **81** | **100** |
+
+The PPO agent averaged 326 points against Overflow's 257. Alone against five of Overflow's agents, it won 28 of 30 matches. A move takes about 1 ms on my PC, without a GPU.
+
+How it was tested:
+
+- Every way to split the six seats three against three (20 line-ups), played five times each in the organisers' original game. A side wins if its agents average the higher score.
+- None of these three teams' bots were used in training, and the agent was not chosen by its results against Overflow.
+- These are offline matches on my own computer against the bots each team published. They are not an official rematch and don't change the event's results.
+- melanie-minions' bot also used a small trained network that isn't published, so it plays without it here. NoBrainNoHack plays its default scripted bot.
+
+### What I tried, in order
+
+1. **Longer evolution.** Hours more training raised the score on my own test but not the wins against Overflow. The test only had opponents from the same family, so it rewarded beating copies of myself.
+2. **Easier levels first (a curriculum).** It mostly did worse than playing full games from the start.
+3. **Looking ahead, like a chess engine** (`improved/search.py`). It searches 12 moves ahead and evolution tunes how it scores positions. It won 19 of 100 against NoBrainNoHack, fewer than the network it was meant to replace.
+4. **Copying my own planning bot** (`improved/teacher.py`, `improved/imitate.py`). The network learned to make the same move about 90% of the time. That only matched the best evolved agent, but it was a much better place to start from.
+5. **PPO from that network** (`improved/ppo.py`). PPO learns from every move, while evolution only sees the final score. It trains against older versions of itself, evolved agents and scripted styles, and a larger network that starts at zero adds corrections to the copied one.
+
+The steps changed more than one thing at a time, so this doesn't show how much each part of the last one helped.
+
+```bash
+# Play the agent against another team's published bot
+python improved/overflow.py improved/agents/ppo.npz --repo path/to/til-26-overflow
+
+# Train it again on a GPU
+cd improved/agents
+python ../ppo.py --minutes 45 --start copied.npz --foes champion_*.npz --out ../runs/ppo
+```
+
 ## Run the hackathon version
 
 You need Python 3.10.
@@ -109,7 +151,8 @@ Training is limited by the game simulation, so more processor cores help and a G
 |---|---|
 | `ga/` | Both trainers, the rule-based agent, and tools to diagnose and record trained models |
 | `agent/` | The classes that load a trained model and choose actions in the competition container |
-| `improved/` | The version made after the event: fast game, agent, trainer, comparison and match recorder |
+| `improved/` | The version made after the event: fast game, agents, trainers, comparison and match recorder |
+| `improved/agents/` | The agents from the rematch |
 | `til_environment/` | The game itself, from the organisers |
 
 ## About this copy
@@ -122,3 +165,5 @@ Training is limited by the game simulation, so more processor cores help and a G
 ## Credits
 
 `til_environment/` is from [til-ai/til-26-ae](https://github.com/til-ai/til-26-ae) by the BrainHack TIL-AI organisers, under the MIT License in `til_environment/LICENSE`. A few comments were removed and the code is unchanged.
+
+The rematch plays the bots published by [Overflow](https://github.com/Overflow-Brainhack/til-26-overflow), [melanie-minions](https://github.com/ethankok/til-ai-2026-melanie-minions) and [NoBrainNoHack](https://github.com/thenewgoat/til-ai-26-nobrainnohack-AE-NLP). Their code isn't included here.
