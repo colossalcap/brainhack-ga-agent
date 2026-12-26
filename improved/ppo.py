@@ -101,12 +101,11 @@ def whole(s):
         [each[order].reshape(TEAMS, -1), jnp.eye(TEAMS), jnp.tile(shared, (TEAMS, 1))], -1).astype(jnp.float32)
 
 
-def game(key, actor, past, foes, greedy, exam):
-    """One game. Returns what the three learning seats saw and did, and all rewards."""
-    who = jnp.arange(TEAMS)
-    k1, k2, k3, k4, k5, k6 = jax.random.split(key, 6)
+def line_up(key, foes, exam):
+    """Who sits where: three seats for the agent, and who plays the other three."""
+    k1, k2, k3, k4, k5 = jax.random.split(key, 5)
     seats = jax.random.permutation(k1, TEAMS)
-    ours = (seats[:, None] == who).argmax(0) < 3
+    ours = (seats[:, None] == jnp.arange(TEAMS)).argmax(0) < 3
     p = jnp.array([0.0, 0.5, 0.5]) if exam else jnp.array([0.4, 0.3, 0.3])
     kind = jax.random.choice(k2, 3, (TEAMS,), p=p)
     pick = jax.random.randint(k3, (TEAMS,), 0, len(foes))
@@ -114,7 +113,14 @@ def game(key, actor, past, foes, greedy, exam):
     style = jax.random.randint(k4, (TEAMS,), low, high)
     same = jax.random.bernoulli(k5)  # half the time the three opponents are alike, as in a match
     kind, pick, style = [jnp.where(same, x[0], x) for x in (kind, pick, style)]
-    rivals = foes[pick]
+    return seats, ours, kind, foes[pick], style
+
+
+def game(key, actor, past, foes, greedy, exam):
+    """One game. Returns what the three learning seats saw and did, and all rewards."""
+    who = jnp.arange(TEAMS)
+    k1, k6 = jax.random.split(key)
+    seats, ours, kind, rivals, style = line_up(k1, foes, exam)
     memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
 
     def round_(carry, key):
