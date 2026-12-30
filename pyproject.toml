@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "ga", "improved"]
+
+[tool.ruff]
+line-length = 130
+extend-exclude = ["til_environment"]
+
+[tool.ruff.lint]
+select = ["F", "E9"]
