@@ -121,7 +121,6 @@ def game(key, actor, past, foes, greedy, exam):
     who = jnp.arange(TEAMS)
     k1, k6 = jax.random.split(key)
     seats, ours, kind, rivals, style = line_up(k1, foes, exam)
-    memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
 
     def round_(carry, key):
         s, memory = carry
@@ -143,7 +142,7 @@ def game(key, actor, past, foes, greedy, exam):
         kept = () if exam else jax.tree.map(lambda x: x[me], (o, memory, whole(s), action, logp)) + (me,)
         return (s2, new), (kept, reward)
 
-    kept, reward = jax.lax.scan(round_, (sim.reset(), memory), jax.random.split(k6, STEPS))[1]
+    kept, reward = jax.lax.scan(round_, (sim.reset(), policy.new_memories()), jax.random.split(k6, STEPS))[1]
     return kept, reward[:, seats]
 
 
@@ -164,7 +163,7 @@ def rollout(key, actor, critic, past, foes, games, gamma, lam):
     gain = jax.lax.scan(back, jnp.zeros_like(delta[:, 0]), jnp.swapaxes(delta, 0, 1), reverse=True)[1]
     gain = jnp.swapaxes(gain, 0, 1)
     data = (o, m, full, a, logp, me, gain, gain + value, value)
-    told = 1 - ((gain + value - value) ** 2).mean() / jnp.maximum((gain + value).var(), 1e-6)
+    told = 1 - (gain ** 2).mean() / jnp.maximum((gain + value).var(), 1e-6)
     return jax.tree.map(lambda x: x.reshape((-1,) + x.shape[3:]), data), score, told
 
 
@@ -189,6 +188,12 @@ def loss(nets, batch, clip, spread, teach):
     return teach * main + 0.5 * err, (drift, (mix * real).sum() / n)
 
 
+def clipped(tree, limit=0.5):
+    """Gradients scaled down when they are too large together."""
+    size = jnp.sqrt(sum((x ** 2).sum() for x in jax.tree.leaves(tree)))
+    return jax.tree.map(lambda x: x * jnp.minimum(1, limit / (size + 1e-8)), tree)
+
+
 @partial(jax.jit, static_argnames=("size", "passes"))
 def learn(key, nets, moment, data, size, passes, rate, spread, teach):
     """A few passes over the moves just played, with Adam."""
@@ -200,9 +205,7 @@ def learn(key, nets, moment, data, size, passes, rate, spread, teach):
     def step(carry, pick):
         nets, (a, b, t) = carry
         g, told = jax.grad(loss, has_aux=True)(nets, jax.tree.map(lambda x: x[pick], data), 0.2, spread, teach)
-        clip = lambda tree: jax.tree.map(
-            lambda x, s=jnp.sqrt(sum((y ** 2).sum() for y in jax.tree.leaves(tree))): x * jnp.minimum(1, 0.5 / (s + 1e-8)), tree)
-        g = (clip(g[0]), clip(g[1]))
+        g = tuple(map(clipped, g))
         t = t + 1
         a = jax.tree.map(lambda x, y: 0.9 * x + 0.1 * y, a, g)
         b = jax.tree.map(lambda x, y: 0.999 * x + 0.001 * y * y, b, g)
@@ -244,11 +247,9 @@ def main():
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    read = lambda p: jnp.asarray(np.load(p)["genes"], jnp.float32)  # some are saved in half precision
-    foes = jnp.concatenate([policy.grow(jnp.atleast_2d(read(p))) for p in args.foes])
-    rivals = policy.grow(read(RIVALS))
+    foes, rivals = policy.load_all(args.foes), policy.load_all([RIVALS])
     key = jax.random.key(args.seed)
-    first = read(args.start)
+    first = policy.load(args.start)
     if first.shape[-1] == GENES:
         actor = unpack(first)
     else:

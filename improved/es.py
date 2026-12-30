@@ -50,7 +50,6 @@ def play(key, genes, past, foes):
     # Every seat is a network or a scripted style, so one pass over the networks is enough.
     nets = jnp.where(ours[:, None], genes, jnp.where((kind == ppo.PAST)[:, None], past, rivals))
     scripted = ~ours & (kind == ppo.STYLE)
-    memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
 
     def round_(carry, key):
         s, memory = carry
@@ -58,11 +57,10 @@ def play(key, genes, past, foes):
         a, m_a = jax.vmap(policy.act)(nets, who, o, memory)
         b, m_b = jax.vmap(levels.scripted, (0, 0, 0, 0, 0, None, None))(
             style, who, o, memory, jax.random.uniform(key, (TEAMS, 7)), 0, s.pos[0])
-        choose = lambda x, y: jnp.where(scripted.reshape((-1,) + (1,) * (x.ndim - 1)), y, x)
-        s, reward = sim.step(s, choose(a, b))
-        return (s, jax.tree.map(choose, m_a, m_b)), reward
+        s, reward = sim.step(s, jnp.where(scripted, b, a))
+        return (s, policy.pick(scripted, m_b, m_a)), reward
 
-    total = jax.lax.scan(round_, (sim.reset(), memory), jax.random.split(k2, STEPS))[1].sum(0)
+    total = jax.lax.scan(round_, (sim.reset(), policy.new_memories()), jax.random.split(k2, STEPS))[1].sum(0)
     return total[seats[:3]].mean()
 
 
@@ -103,9 +101,7 @@ def main():
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    read = lambda p: policy.grow(jnp.atleast_2d(jnp.asarray(np.load(p)["genes"])))
-    foes, genes = jnp.concatenate([read(p) for p in args.foes]), read(args.start)[0]
-    rivals = policy.grow(jnp.asarray(np.load(RIVALS)["genes"]))
+    foes, rivals, genes = policy.load_all(args.foes), policy.load_all([RIVALS]), policy.load_all([args.start])[0]
     scale, key = scales(genes), jax.random.key(args.seed)
     still = [(jnp.zeros((a, b)), jnp.zeros(b)) for a, b in ppo.SIZES]  # no corrections, for the shared exam
     test = lambda n: [float(x) for x in ppo.exam(
@@ -113,7 +109,7 @@ def main():
     a, b, old = jnp.zeros_like(genes), jnp.zeros_like(genes), [genes]
     start, n, best = time.time(), 0, -1e9
     print("before", np.round(test(0), 3), jax.devices()[0], flush=True)
-    while (used := (time.time() - start) / 60) < args.minutes:
+    while (time.time() - start) / 60 < args.minutes:
         key, k1, k2 = jax.random.split(key, 3)
         past = old[int(jax.random.randint(k2, (), 0, len(old)))]
         g, mean, spread = direction(k1, genes, scale, past, foes, args.sigma, args.pairs, args.games, args.chunk)

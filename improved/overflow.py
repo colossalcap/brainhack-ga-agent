@@ -16,7 +16,6 @@ Nothing here is used in training, and Overflow is never used to pick an agent.
 
 import os
 import re
-
 import sys
 from pathlib import Path
 

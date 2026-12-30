@@ -42,7 +42,6 @@ def play(key, genes, foes, foe_random, seat):
     genes = foes.at[seat].set(genes)
     who = jnp.arange(SEATS)
     rnd = foe_random & (who != seat)
-    memory = jax.tree.map(lambda x: jnp.stack([x] * SEATS), policy.new_memory())
 
     def round_(carry, key):
         s, memory, total = carry
@@ -54,7 +53,7 @@ def play(key, genes, foes, foe_random, seat):
         return (s, memory, total + r), None
 
     keys = jax.random.split(key, sim.STEPS)
-    (_, _, total), _ = jax.lax.scan(round_, (sim.reset(), memory, jnp.zeros(SEATS)), keys)
+    (_, _, total), _ = jax.lax.scan(round_, (sim.reset(), policy.new_memories(), jnp.zeros(SEATS)), keys)
     return total[seat], total
 
 
@@ -155,7 +154,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     base = jax.random.key(args.seed)
-    rivals = jnp.asarray(np.load(RIVALS)["genes"])
+    rivals = policy.load(RIVALS)
     genes = policy.GENES
     if args.size == "big":
         genes, rivals = policy.BIG_GENES, policy.grow(rivals)
@@ -178,7 +177,7 @@ def main():
         c, log = dict(gen=0, minutes=0.0, games=0, league_n=0, best=-1e9, best_at=0.0, mark=0.0, kicks=0,
                       stage=args.stage, stage_at=0.0, stage_best=-1e9, stage_gen=0), []
         if args.start:  # variations of the given agents, which also open the league
-            old = [jnp.asarray(np.load(f)["genes"]) for f in args.start]
+            old = [policy.load(f) for f in args.start]
             old = jnp.stack([policy.grow(g) if args.size == "big" else g for g in old])
             k = len(old)
             pop = old[jnp.arange(n) % k] + 0.17 * pop * (jnp.arange(n) >= k)[:, None]

@@ -13,6 +13,7 @@ import argparse
 import json
 import time
 from functools import partial
+from itertools import combinations
 from pathlib import Path
 
 import jax
@@ -83,33 +84,6 @@ def act(genes, me, o, m):
     return teacher.act(taste, me, o, m, think)
 
 
-def play(key, genes, foes, game, seat):
-    """One game against networks and scripts. Returns our score and everyone's."""
-    who, kind = jnp.arange(TEAMS), game.kind
-    memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
-
-    def round_(carry, key):
-        s, memory, total = carry
-        o = sim.observe(s)
-        luck = jax.random.uniform(key, (TEAMS, 7))
-        a_net, m_net = jax.vmap(policy.act)(foes, who, o, memory)
-        a_rule, m_rule = jax.vmap(levels.scripted, (0, 0, 0, 0, 0, None, None))(
-            jnp.maximum(kind - levels.SCRIPT, 0), who, o, memory, luck, seat, s.pos[seat])
-        rule = kind >= levels.SCRIPT
-        new = jax.tree.map(
-            lambda a, b: jnp.where(rule.reshape((-1,) + (1,) * (a.ndim - 1)), a, b), m_rule, m_net)
-        one = lambda tree: jax.tree.map(lambda x: x[seat], tree)
-        mine, m_mine = act(genes, seat, one(o), one(memory))
-        action = jnp.where(rule, a_rule, a_net).at[seat].set(mine)
-        new = jax.tree.map(lambda a, b: a.at[seat].set(b), new, m_mine)
-        s, r = sim.step(s, action)
-        return (s, new, total + r), None
-
-    keys = jax.random.split(key, STEPS)
-    (_, _, total), _ = jax.lax.scan(round_, (sim.reset(), memory, jnp.zeros(TEAMS)), keys)
-    return total[seat], total
-
-
 def _games(key, foes, games, styles):
     """Random games: five networks, or five scripts in a share of them."""
     k1, k2, k3 = jax.random.split(key, 3)
@@ -128,7 +102,7 @@ def evaluate(key, pop, foes, games, styles, chunk):
     k1, k2 = jax.random.split(key)
     seats, game, pick = _games(k1, foes, games, styles)
     keys = jax.random.split(k2, games)
-    one = lambda g: jax.vmap(lambda k, f, s, i: play(k, g, foes[f], s, i)[0])(keys, pick, game, seats).mean()
+    one = lambda g: jax.vmap(lambda k, f, s, i: teacher.play(k, g, foes[f], s, i, act)[0])(keys, pick, game, seats).mean()
     return jax.lax.map(one, pop, batch_size=chunk)
 
 
@@ -139,7 +113,7 @@ def _exam(key, genes, rivals, games, style):
     kind = levels.NETWORK if style is None else levels.SCRIPT + levels.STYLES.index(style)
     ones = jnp.ones(TEAMS, bool)
     game = levels.Setup(ones, ones, jnp.ones(4, bool), jnp.full(TEAMS, kind))
-    one = lambda k, f, s: play(k, genes, rivals[f], game, s)[0]
+    one = lambda k, f, s: teacher.play(k, genes, rivals[f], game, s, act)[0]
     return jax.vmap(one)(jax.random.split(k2, games), pick, jnp.arange(games) % TEAMS)
 
 
@@ -158,25 +132,21 @@ def _versus(a, b, kinds, ours):
 def _match(a, b, kinds, ours):
     who = jnp.arange(TEAMS)
     moves = {"search": act, "network": policy.act}
-    memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
 
     def round_(carry, _):
         s, memory, total = carry
         o = sim.observe(s)
         a1, m1 = jax.vmap(moves[kinds[0]], (None, 0, 0, 0))(a, who, o, memory)
         a2, m2 = jax.vmap(moves[kinds[1]], (None, 0, 0, 0))(b, who, o, memory)
-        memory = jax.tree.map(
-            lambda x, y: jnp.where(ours.reshape((-1,) + (1,) * (x.ndim - 1)), x, y), m1, m2)
         s, r = sim.step(s, jnp.where(ours, a1, a2))
-        return (s, memory, total + r), None
+        return (s, policy.pick(ours, m1, m2), total + r), None
 
-    return jax.lax.scan(round_, (sim.reset(), memory, jnp.zeros(TEAMS)), None, STEPS)[0][2]
+    return jax.lax.scan(round_, (sim.reset(), policy.new_memories(), jnp.zeros(TEAMS)), None, STEPS)[0][2]
 
 
 def versus(a, b):
     """All 20 ways to give two agents three seats each. The fast game has no luck
     in it, so each line-up is one match."""
-    from itertools import combinations
     kinds = tuple("search" if len(g) == GENES else "network" for g in (a, b))
     ours = jnp.asarray([np.isin(range(TEAMS), c) for c in combinations(range(TEAMS), 3)])
     total = np.asarray(_versus(a, b, kinds, ours))
@@ -203,17 +173,17 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="improved/runs/search")
     args = ap.parse_args()
-    read = lambda p: jnp.asarray(np.load(p)["genes"])
     if args.versus:
-        us, them = versus(*map(read, args.versus))
+        us, them = versus(*map(policy.load, args.versus))
         print(f"{args.versus[0]} {us.mean():.1f}   {args.versus[1]} {them.mean():.1f}   won {(us > them).sum()} of {len(us)}")
         return
+    if not args.foes:
+        ap.error("training needs --foes")
 
     from evolve import RIVALS, breed, save
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    foes = jnp.concatenate([policy.grow(jnp.atleast_2d(read(p))) for p in args.foes])
-    rivals = policy.grow(read(RIVALS))
+    foes, rivals = policy.load_all(args.foes), policy.load_all([RIVALS])
     base = jax.random.key(args.seed)
     pop = birth(jnp.asarray(teacher.load(args.taste)), jax.random.fold_in(base, 0), args.population)
     sigma = jnp.full((args.population, 1), 0.15)

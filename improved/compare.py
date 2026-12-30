@@ -111,7 +111,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="improved/runs/compare.json")
     args = ap.parse_args()
-    genes = {n: np.load(p)["genes"] for n, p in (("improved", args.improved), ("hackathon", args.hackathon)) if p}
+    genes = {n: np.load(p)["genes"].astype(np.float32) for n, p in (("improved", args.improved), ("hackathon", args.hackathon)) if p}
     jobs = []
     for foe in ("random", "rules"):
         for me in [*genes, "rules"]:

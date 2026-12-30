@@ -79,6 +79,27 @@ def new_memory():
     )
 
 
+def new_memories():
+    """An empty memory for every seat."""
+    return jax.tree.map(lambda x: jnp.stack([x] * TEAMS), new_memory())
+
+
+def pick(where, a, b):
+    """Take each seat's part of `a` where the condition holds, and of `b` elsewhere."""
+    return jax.tree.map(lambda x, y: jnp.where(where.reshape((-1,) + (1,) * (x.ndim - 1)), x, y), a, b)
+
+
+def load(path):
+    """The genes in a saved file. Some agents are stored in half precision."""
+    with np.load(path) as saved:
+        return jnp.asarray(saved["genes"], jnp.float32)
+
+
+def load_all(paths):
+    """The agents in several files, all as big networks."""
+    return jnp.concatenate([grow(jnp.atleast_2d(load(p))) for p in paths])
+
+
 def unpack(genes):
     """Split a flat list of genes into layers. Its length says which network it is."""
     out, i = [], 0

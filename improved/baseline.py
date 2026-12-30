@@ -52,9 +52,7 @@ def play(key, genes, foe, foe_random, seat, ramp):
         me = jax.tree.map(lambda v: v[seat], o)
         mine, view = act(genes, me, last[seat])
         rnd = jnp.argmax(jnp.where(o["mask"], jax.random.uniform(key, (6, 6)), -1), -1)
-        def league(_):
-            return jax.vmap(act, (None, 0, 0))(foe, o, last)[0]
-        theirs = jax.lax.cond(foe_random, lambda _: rnd, league, None)
+        theirs = rnd if foe_random else jax.vmap(act, (None, 0, 0))(foe, o, last)[0]
         action = jnp.where(who == seat, mine, theirs)
         seen = seen.at[s.pos[seat]].set(True)
         turning = (mine == 2) | (mine == 3)
@@ -80,7 +78,7 @@ def evaluate(key, pop, league, n_league, rounds, foe_random, ramp):
     return fit.mean(1), total.mean(1)
 
 
-@partial(jax.jit, static_argnames=())
+@jax.jit
 def breed(key, pop, fit, rate, scale):
     order = jnp.argsort(-fit)
     ks = jax.random.split(key, 6)

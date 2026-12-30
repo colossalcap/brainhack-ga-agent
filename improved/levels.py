@@ -14,7 +14,6 @@ forgotten. The styles listed in HELD_OUT are never trained against.
 """
 
 import argparse
-import json
 from functools import partial
 from typing import NamedTuple
 
@@ -127,7 +126,6 @@ def play(key, genes, foes, game, seat):
     genes = foes.at[seat].set(genes)
     who = jnp.arange(TEAMS)
     kind = jnp.where(who == seat, NETWORK, game.kind)
-    memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
     start = sim.reset(game.agents, game.bases, game.tiles)
 
     def round_(carry, key):
@@ -139,14 +137,12 @@ def play(key, genes, foes, game, seat):
             jnp.maximum(kind - SCRIPT, 0), who, o, memory, luck, seat, s.pos[seat])
         a_rand = jnp.argmax(jnp.where(o["mask"], luck[:, :6], -1), -1)
         action = jnp.select([kind == NETWORK, kind == RANDOM], [a_net, a_rand], a_rule)
-        rule = kind >= SCRIPT
-        memory = jax.tree.map(
-            lambda a, b: jnp.where(rule.reshape((-1,) + (1,) * (a.ndim - 1)), a, b), m_rule, m_net)
+        memory = policy.pick(kind >= SCRIPT, m_rule, m_net)
         s, r = sim.step(s, action)
         return (s, memory, total + r), None
 
     (_, _, total), _ = jax.lax.scan(
-        round_, (start, memory, jnp.zeros(TEAMS)), jax.random.split(key, STEPS))
+        round_, (start, policy.new_memories(), jnp.zeros(TEAMS)), jax.random.split(key, STEPS))
     return total[seat], total
 
 
@@ -212,6 +208,9 @@ if __name__ == "__main__":
     args = ap.parse_args()
     from evolve import RIVALS
     for path in args.agents:
+        genes = policy.load(path)
+        if len(genes) not in policy.LAYOUTS:
+            ap.error(f"{path} is not one of evolve.py's networks")
         print(path)
-        for k, v in report(jnp.asarray(np.load(path)["genes"]), jnp.asarray(np.load(RIVALS)["genes"]), args.games).items():
+        for k, v in report(genes, policy.load(RIVALS), args.games).items():
             print(f"  {k:42s} {v[0]:7.1f} +/- {v[1]:4.1f}" + (f"   opponents {v[2]:7.1f}" if len(v) > 2 else ""))

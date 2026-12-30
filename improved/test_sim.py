@@ -20,25 +20,24 @@ import sim
 from til_environment.bomberman_env import Bomberman
 from til_environment.config import default_config
 
-GAMES = int(sys.argv[1]) if len(sys.argv) > 1 else 5
-GENES = np.load(sys.argv[2])["genes"] if len(sys.argv) > 2 else None
 # Bombs on one cell share a channel, so which timer shows depends on set order.
 TIMERS = [19, 20]
 
 
-def main():
+def main(games=5, genes=None):
+    """Returns how many observations and rewards differ."""
     observe, step = jax.jit(sim.observe), jax.jit(sim.step)
     cfg = default_config()
     cfg.env.novice, cfg.env.render_mode = True, None
     think = jax.jit(policy.act)
     checked, timer_diff, bad, kills, bases = 0, 0, 0, 0, 0
-    for game in range(GAMES):
+    for game in range(games):
         rng = np.random.default_rng(game)
         env = Bomberman(cfg)
         env.reset(seed=game)
         s = sim.reset()
         # From one trained seat up to all six as the games go on.
-        trained = set(rng.permutation(6)[:1 + game % 6].tolist()) if GENES is not None else set()
+        trained = set(rng.permutation(6)[:1 + game % 6].tolist()) if genes is not None else set()
         memory = {i: policy.new_memory() for i in trained}
         weights = np.array([6, 3, 1, 1, 0.3, [0.3, 3][game % 2]])  # odd games bomb a lot
         for t in range(sim.STEPS):
@@ -66,7 +65,7 @@ def main():
                         print("different", game, t, i, np.argwhere(diff)[:4].tolist(),
                               o["team_bombs"], obs["bombs"][i], o["health"], obs["hp"][i])
                 if i in trained:
-                    a, memory[i] = think(GENES, i, jax.tree.map(lambda v: v[i], obs), memory[i])
+                    a, memory[i] = think(genes, i, jax.tree.map(lambda v: v[i], obs), memory[i])
                     actions.append(int(a))
                     continue
                 p = weights * obs["mask"][i]
@@ -88,4 +87,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(bool(main()))
+    count = int(sys.argv[1]) if len(sys.argv) > 1 else 5
+    sys.exit(bool(main(count, policy.load(sys.argv[2]) if len(sys.argv) > 2 else None)))

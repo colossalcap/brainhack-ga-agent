@@ -11,7 +11,10 @@ see is about to go off. Past the end of the search it heads for the best target.
 
 import argparse
 import json
+import sys
 from functools import partial
+from pathlib import Path
+from time import time
 from typing import NamedTuple
 
 import jax
@@ -83,7 +86,6 @@ def jit(fn, static=()):
     """jax.jit, with the big map tables passed in as inputs.
 
     Left inside the program as constants they make it very slow to compile for a GPU."""
-    import sys
     here = sys.modules[__name__]
     tables = [(policy, "DIST"), (policy, "REACH"), (here, "NEXT"), (here, "OPEN"), (here, "NEARBY")]
 
@@ -177,11 +179,11 @@ def act(taste, me, o, m, think=None):
     return choice, policy.remember(seen, o, m, choice)
 
 
-def play(key, taste, foes, game, seat):
-    """One game with the teacher in one seat. Returns its score and everyone's."""
-    who = jnp.arange(TEAMS)
-    kind = game.kind
-    memory = jax.tree.map(lambda x: jnp.stack([x] * TEAMS), policy.new_memory())
+def play(key, taste, foes, game, seat, act=act):
+    """One game with the teacher in one seat. Returns its score and everyone's.
+
+    search.py passes its own `act`, with genes in place of a taste."""
+    who, kind = jnp.arange(TEAMS), game.kind
 
     def round_(carry, key):
         s, memory, total = carry
@@ -191,18 +193,14 @@ def play(key, taste, foes, game, seat):
         a_rule, m_rule = jax.vmap(levels.scripted, (0, 0, 0, 0, 0, None, None))(
             jnp.maximum(kind - levels.SCRIPT, 0), who, o, memory, luck, seat, s.pos[seat])
         rule = kind >= levels.SCRIPT
-        action = jnp.where(rule, a_rule, a_net)
-        memory2 = jax.tree.map(
-            lambda a, b: jnp.where(rule.reshape((-1,) + (1,) * (a.ndim - 1)), a, b), m_rule, m_net)
         one = lambda tree: jax.tree.map(lambda x: x[seat], tree)
         mine, m_mine = act(taste, seat, one(o), one(memory))
-        action = action.at[seat].set(mine)
-        memory2 = jax.tree.map(lambda a, b: a.at[seat].set(b), memory2, m_mine)
-        s, r = sim.step(s, action)
-        return (s, memory2, total + r), None
+        new = jax.tree.map(lambda a, b: a.at[seat].set(b), policy.pick(rule, m_rule, m_net), m_mine)
+        s, r = sim.step(s, jnp.where(rule, a_rule, a_net).at[seat].set(mine))
+        return (s, new, total + r), None
 
     keys = jax.random.split(key, STEPS)
-    (_, _, total), _ = jax.lax.scan(round_, (sim.reset(), memory, jnp.zeros(TEAMS)), keys)
+    (_, _, total), _ = jax.lax.scan(round_, (sim.reset(), policy.new_memories(), jnp.zeros(TEAMS)), keys)
     return total[seat], total
 
 
@@ -219,7 +217,6 @@ def score(key, taste, rivals, games, style=None):
 
 def tune(minutes, foes, games, tries=24, seed=0):
     """Try small changes to what things are worth, and keep what scores more."""
-    from time import time
     # Half the games against past agents, half against the four trained styles.
     styles = [i for i in range(levels.TRAINED) if i != levels.GANG]
     kind = np.full((games, TEAMS), levels.NETWORK)
@@ -254,7 +251,7 @@ def tune(minutes, foes, games, tries=24, seed=0):
 
 
 def load(path):
-    return Taste(**json.loads(open(path).read())) if path else Taste()
+    return Taste(**json.loads(Path(path).read_text())) if path else Taste()
 
 
 if __name__ == "__main__":
@@ -266,14 +263,12 @@ if __name__ == "__main__":
     ap.add_argument("--out", default="taste.json")
     args = ap.parse_args()
     from evolve import RIVALS
-    names = args.rivals or [RIVALS]
-    rivals = jnp.concatenate([policy.grow(jnp.atleast_2d(np.load(p)["genes"])) for p in names])
+    rivals = policy.load_all(args.rivals or [RIVALS])
     taste = load(args.taste)
     if args.tune:
         taste = tune(args.tune, rivals, args.games)
-        with open(args.out, "w") as f:
-            json.dump(taste._asdict(), f)
-        rivals = policy.grow(jnp.asarray(np.load(RIVALS)["genes"]))
+        Path(args.out).write_text(json.dumps(taste._asdict()))
+        rivals = policy.load_all([RIVALS])
     for style in [None] + [s for s in levels.STYLES[:levels.TRAINED] if s != "gang"]:
         v, total = map(np.asarray, score(jax.random.key(1), taste, rivals, args.games, style))
         others = (total.sum(1) - v).mean() / (TEAMS - 1)

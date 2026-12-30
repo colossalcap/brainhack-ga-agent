@@ -168,6 +168,10 @@ def main():
     ap.add_argument("--top", type=int, default=10)
     ap.add_argument("--out", default="clip.mp4")
     args = ap.parse_args()
+    if args.what == "rank" and not args.log:
+        ap.error("rank needs --log")
+    if args.what == "record" and (args.match is None or not args.agent or not args.teams):
+        ap.error("record needs --match, --agent and --teams")
     plan = json.loads(Path(args.final).read_text())
     if args.what == "rank":
         for r in rank(plan, json.loads(Path(args.log).read_text()))[:args.top]:

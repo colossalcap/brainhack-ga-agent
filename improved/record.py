@@ -69,6 +69,9 @@ def main():
     ap.add_argument("--fps", type=int, default=6)
     ap.add_argument("--out", default="improved/runs/match.mp4")
     args = ap.parse_args()
+    if bool(args.hackathon) == bool(args.repo):
+        ap.error("choose the red side with either --hackathon or --repo")
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     genes = {n: np.load(getattr(args, n))["genes"].astype(np.float32) for n in ("improved", "hackathon") if getattr(args, n)}
     writer = imageio.get_writer(args.out, fps=args.fps, quality=8, macro_block_size=16)
     for seed in args.seeds:
