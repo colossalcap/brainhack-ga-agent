@@ -1,105 +1,46 @@
-"""BrightFizz AE Manager — Hanz's GA-trained agent.
+"""Plays a trained network in the competition container.
 
-Loads the GA-evolved TorchScript model. No fallback — if model.pt
-is missing or fails to load, the container will error so we know.
-
-Requires: model.pt at /workspace/model.pt inside the container.
+Needs only NumPy, PyTorch and the model exported by either trainer in ga/. The model
+is read from /workspace/model.pt, or from the path in AE_MODEL_PATH.
 """
 
 import os
 
 import numpy as np
+import torch
+
+VIEW = (7, 5, 25)
+ONE_HOT_INPUTS = 1764  # train_ga_v2.py gives the direction as four inputs, train_ga.py as one
 
 
 class AEManager:
-    """BrightFizz agent — GA-evolved neural network, no heuristic fallback."""
-
     def __init__(self):
-        model_path = os.environ.get("AE_MODEL_PATH", "/workspace/model.pt")
-
-        if not os.path.exists(model_path):
-            raise FileNotFoundError(
-                f"[brightfizz] model.pt not found at {model_path}. "
-                "Did you copy it into ae/src/ before building the container?"
-            )
-
-        import torch
-        self.model = torch.jit.load(model_path, map_location="cpu")
-        self.model.eval()
-        self.prev_vcs = [np.zeros((7, 5, 25), dtype=np.float32) for _ in range(1)]  # frame_stack-1 = 1
-        self.frame_stack = 2  # Must match training
-        print(f"[brightfizz] ✅ Loaded model.pt from {model_path}")
+        path = os.environ.get("AE_MODEL_PATH", "/workspace/model.pt")
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"no model at {path}: copy model.pt into the container before building it")
+        self.model = torch.jit.load(path, map_location="cpu").eval()
+        self.one_hot = next(self.model.parameters()).shape[1] == ONE_HOT_INPUTS
+        self.last_view = np.zeros(VIEW, np.float32)
 
     def ae(self, observation: dict) -> int:
-        # Reset frame buffer on new round
-        if observation.get("step", 0) == 0:
-            self.prev_vcs = [np.zeros((7, 5, 25), dtype=np.float32) for _ in range(self.frame_stack - 1)]
-        return self._model_inference(observation)
-
-    def _model_inference(self, observation: dict) -> int:
-        """Run inference using the GA-trained TorchScript model.
-        
-        Uses COMPACT observation format matching train_ga.py defaults:
-        agent_viewcone + direction + location + health + bombs + action_mask = 886
-        Handles both old (float) and new (array) health/bombs format.
-        """
-        import numpy as np
-        import torch
-
-        def _safe(v, default=0.0):
-            """Extract scalar from value that may be float, int, list, or array."""
-            if v is None:
-                return float(default)
-            if isinstance(v, (int, float, np.floating, np.integer)):
-                return float(v)
-            if hasattr(v, '__len__') and hasattr(v, '__getitem__'):
-                try:
-                    return float(v[0]) if len(v) > 0 else float(default)
-                except (IndexError, TypeError):
-                    return float(default)
-            return float(v)
-
-        def _arr(*values):
-            out = []
-            for v in values:
-                a = np.asarray(v, dtype=np.float32)
-                if a.ndim == 0:
-                    a = a.reshape(1)
-                out.append(a.ravel())
-            return np.concatenate(out).astype(np.float32)
-
-        # Agent viewcone only (compact mode)
-        vc = np.asarray(observation.get("agent_viewcone", np.zeros((7, 5, 25))), dtype=np.float32)
-        
-        # Frame stacking: include previous viewcones
-        frames = [vc.ravel()]
-        for pvc in self.prev_vcs:
-            frames.append(np.asarray(pvc, dtype=np.float32).ravel())
-        
-        am = observation.get("action_mask", [1] * 6)
-
-        # location is always [x, y]
-        loc = observation.get("location", [0, 0])
-        
-        # Key scalars — training uses frame_stack=2: vc(875)×2 + direction(1) + loc_xy(2) + health(1) + bombs(1) + am(6) = 1761
-        scalars = _arr(
-            _safe(observation.get("direction"), 0) / 4.0,
-            _safe(loc[0] if hasattr(loc, '__getitem__') else loc, 0) / 16.0,
-            _safe(loc[1] if hasattr(loc, '__getitem__') and len(loc) > 1 else 0, 0) / 16.0,
-            _safe(observation.get("health"), 60.0) / 60.0,
-            _safe(observation.get("team_bombs"), 0) / 10.0,
-        )
-        
-        features = np.concatenate(frames + [scalars, _arr(*am)]).astype(np.float32)
-
-        # Update frame buffer
-        self.prev_vcs.append(np.asarray(vc, dtype=np.float32))
-        if len(self.prev_vcs) > self.frame_stack - 1:
-            self.prev_vcs.pop(0)
-
+        """Choose one of the six actions."""
+        if observation["step"] == 0:  # a new round
+            self.last_view = np.zeros(VIEW, np.float32)
+        features = self.flatten(observation)
+        self.last_view = np.asarray(observation["agent_viewcone"], np.float32)
         with torch.no_grad():
-            tensor = torch.from_numpy(features).unsqueeze(0).float()
-            q_values = self.model(tensor).squeeze(0).numpy()
+            scores = self.model(torch.from_numpy(features)[None])[0].numpy()
+        legal = np.asarray(observation["action_mask"]) > 0
+        return int(np.argmax(np.where(legal, scores, -np.inf)))
 
-        am_np = np.asarray(am, dtype=np.float32)
-        return int(np.argmax(np.where(am_np > 0.5, q_values, -np.inf)))
+    def flatten(self, obs):
+        """The same inputs, in the same order, as flatten() in ga/network.py."""
+        facing = int(obs["direction"])
+        return np.concatenate([
+            np.ravel(obs["agent_viewcone"]),
+            np.ravel(self.last_view),
+            np.eye(4)[facing] if self.one_hot else [facing / 4],
+            np.asarray(obs["location"][:2]) / 16,
+            [float(np.ravel(obs["health"])[0]) / 60, float(np.ravel(obs["team_bombs"])[0]) / 10],
+            obs["action_mask"],
+        ]).astype(np.float32)
